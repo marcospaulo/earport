@@ -224,9 +224,8 @@ static gboolean notif_retry_timeout_cb(gpointer user_data)
         if (!link->silent_reconnect_done) {
             g_message("No battery info after %d notification requests, "
                       "re-opening the AirPods link", link->notif_retry_attempts);
-            link->silent_reconnect = true;
             link->silent_reconnect_done = true;
-            bt_connection_disconnect(link->bt_conn);
+            aap_link_reopen(link);
         } else {
             g_warning("No battery info after %d notification requests "
                       "(another Apple device may own the AirPods connection)",
@@ -311,8 +310,7 @@ static gboolean watchdog_cb(gpointer user_data)
         if (now - link->probe_sent_us >= (gint64)WATCHDOG_PROBE_TIMEOUT_MS * 1000) {
             g_message("No answer from the AirPods, re-opening the link");
             link->probe_sent_us = 0;
-            link->silent_reconnect = true;
-            bt_connection_disconnect(link->bt_conn);
+            aap_link_reopen(link);
         }
     } else if (now - link->last_rx_us >= (gint64)WATCHDOG_SILENCE_MS * 1000) {
         g_message("Nothing from the AirPods for %" G_GINT64_FORMAT " s, requesting notifications",
@@ -569,6 +567,19 @@ void aap_link_device_disconnected(AapLink *link)
 bool aap_link_is_connected(AapLink *link)
 {
     return link->bt_conn != NULL && bt_connection_is_connected(link->bt_conn);
+}
+
+bool aap_link_reopen(AapLink *link)
+{
+    if (!link->bluez_connected || link->silent_reconnect || !aap_link_is_connected(link))
+        return false;
+    link->silent_reconnect = true;
+    cancel_notif_retry(link);
+    link->battery_received = false;
+    if (link->callbacks.reopening)
+        link->callbacks.reopening(link->user_data);
+    bt_connection_disconnect(link->bt_conn);
+    return true;
 }
 
 bool aap_link_is_ready(AapLink *link)

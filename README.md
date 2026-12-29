@@ -224,6 +224,17 @@ named after your AirPods with "(HD)": their microphone arrives in high
 quality, and playback stays in high quality. Choose it in Settings › Sound or
 in your app. Conversation Awareness is paused while it records.
 
+While an application uses the HD input, EarPort watches for decoded frames.
+Quiet audio counts as a working microphone. If frames stop for two seconds,
+EarPort requests a fresh stream. After another three seconds it renews the
+control channel, keeping the microphone available to the application. If
+audio is still missing after a settling period, Auto Connect can reconnect
+the worn pair once per recording, at most once every two minutes. This can
+briefly interrupt playback. The AirPods must report this computer as the
+only connected host. Reconnection requires a fresh report that the buds
+are worn and available. During a Bluetooth drop, an open HD input stays
+available for up to a minute. The checks use frame timing and store no audio.
+
 It needs EarPort built with FFmpeg's AAC decoder and PipeWire: the Fedora (43
 and later), Debian and Ubuntu packages have it, and so does a build from
 source with `libavcodec` and `libpipewire` installed. The prebuilt service of

@@ -63,8 +63,7 @@ typedef struct {
     guint hd_mic_output_id;
     bool mic_capturing;     /* An application records from the HD microphone */
     bool recording;         /* An application records, whatever the input (Shell) */
-    gint64 mic_capture_end_us;
-    guint hd_mic_pause_id;  /* The source is away after the AirPods dropped */
+    bool sole_host;         /* Confirmed by the AirPods for this link */
     bool stopping;               /* Packets queued now would not leave */
 } AppContext;
 
@@ -236,8 +235,6 @@ static void hd_mic_capture_changed(bool capturing, void *user_data)
     if (app.stopping)
         return;   /* The other modules are gone already */
     app.mic_capturing = capturing;
-    if (!capturing)
-        app.mic_capture_end_us = g_get_monotonic_time();
     tipi_set_recording(app.tipi, capturing);
     if (!aap_link_is_ready(app.link))
         return;   /* on_link_ready does it, the profile remembers */
@@ -280,7 +277,7 @@ static int64_t sleep_idle_ms(void *user_data)
 static bool computer_playing(void *user_data)
 {
     (void)user_data;
-    return playback_active(app.playback) ||
+    return hd_mic_in_use(app.hd_mic) || playback_active(app.playback) ||
            (app.media_control != NULL && media_control_is_playing(app.media_control));
 }
 
@@ -374,6 +371,7 @@ static void on_link_packet(const AapParsedPacket *pkt, void *user_data)
         publish_battery();
         hd_mic_set_ready(app.hd_mic);
     } else if (pkt->type == AAP_PKT_TYPE_METADATA) {
+        hd_mic_set_metadata(app.hd_mic);
         if (app.state.model != AIRPODS_MODEL_UNKNOWN)
             autoconnect_set_model(app.autoconnect, app.state.model);
         /* Without a name of its own, the display name is now the model's */
@@ -381,9 +379,19 @@ static void on_link_packet(const AapParsedPacket *pkt, void *user_data)
         /* The AirPods answered: tell them about this computer, as a Mac */
         send_smart_routing_info();
     }
-    else if (pkt->type == AAP_PKT_TYPE_HOSTS)
-        tipi_hosts_changed(app.tipi, &pkt->data.hosts, app.state.host_address);
-    else if (pkt->type == AAP_PKT_TYPE_EAR_DETECTION)
+    else if (pkt->type == AAP_PKT_TYPE_HOSTS) {
+        const AapHosts *hosts = &pkt->data.hosts;
+        bool here = false, elsewhere = false;
+        for (unsigned i = 0; i < hosts->count; i++) {
+            const AapHost *host = &hosts->hosts[i];
+            if (!g_ascii_strcasecmp(host->address, app.state.host_address))
+                here = host->status == 2;
+            else if (host->status != 0)
+                elsewhere = true;
+        }
+        app.sole_host = here && !elsewhere;
+        tipi_hosts_changed(app.tipi, hosts, app.state.host_address);
+    } else if (pkt->type == AAP_PKT_TYPE_EAR_DETECTION)
         tipi_ear_changed(app.tipi, app.state.ear_detection.primary_in_ear,
                          app.state.ear_detection.secondary_in_ear,
                          pkt->data.ear_detection.primary_in_case ||
@@ -400,6 +408,7 @@ static void on_link_disconnected(void *user_data)
     (void)user_data;
     battery_provider_update(app.battery_provider, NULL, NULL, -1);
     sleep_pause_session_ended(app.sleep_pause);
+    app.sole_host = false;
     hd_mic_set_connected(app.hd_mic, false);
     media_control_session_ended(app.media_control);
     handoff_source_changed(app.handoff, NULL, false);
@@ -436,6 +445,13 @@ static void on_link_connected(const char *address, const char *name, void *user_
     /* Not the case of these AirPods */
     if (!connected_are_watched())
         on_case_battery(-1, false, NULL);
+}
+
+static void on_link_reopening(void *user_data)
+{
+    (void)user_data;
+    app.sole_host = false;
+    hd_mic_reopening(app.hd_mic);
 }
 
 static void on_link_ready(void *user_data)
@@ -701,40 +717,59 @@ static void relink_reconnecting(bool reconnecting, void *user_data)
     update_reconnecting();
 }
 
-/* The HD microphone's source stays away this long after the AirPods
- * dropped while it recorded */
-#define HD_MIC_PAUSE_S (5 * 60)
-
-static gboolean hd_mic_pause_over(gpointer user_data)
-{
-    (void)user_data;
-    app.hd_mic_pause_id = 0;
-    g_message("HD microphone: back after the pause");
-    hd_mic_set_enabled(app.hd_mic, app.config.hd_mic);
-    return G_SOURCE_REMOVE;
-}
-
 static void on_link_closed(bool left, bool timeout, void *user_data)
 {
     (void)user_data;
+    (void)timeout;
     tipi_link_closed(app.tipi, left);
+    /* Don't remove the source on timeout. An open application needs the
+     * same node through both the Bluetooth and AAP reconnections. */
     autoconnect_link_closed(app.autoconnect, app.device_path,
                             left && !app.tipi_reconnecting && !app.relink_reconnecting);
+}
 
-    /* The AirPods sometimes stop answering while their microphone streams,
-     * and again at each reconnection while the application still records:
-     * the source goes away for a while, the application falls back to
-     * another microphone. Recording until shortly before counts: BlueZ
-     * declares them gone seconds after they stopped answering (6 s seen). */
-    bool recorded = app.mic_capturing ||
-                    g_get_monotonic_time() - app.mic_capture_end_us < 10 * G_USEC_PER_SEC;
-    if (timeout && recorded && app.hd_mic != NULL && app.config.hd_mic &&
-        app.hd_mic_pause_id == 0) {
-        g_message("HD microphone: the AirPods stopped answering while it recorded, "
-                  "away for %d minutes", HD_MIC_PAUSE_S / 60);
-        hd_mic_set_enabled(app.hd_mic, false);
-        app.hd_mic_pause_id = g_timeout_add_seconds(HD_MIC_PAUSE_S, hd_mic_pause_over, NULL);
+static bool mic_can_retry(void *user_data)
+{
+    (void)user_data;
+    return !app.stopping && !app.tipi_reconnecting && !app.relink_reconnecting &&
+           g_strcmp0(app.state.audio_source, "other") != 0 &&
+           app.device.audio_source_type != AAP_AUDIO_SOURCE_CALL;
+}
+
+static void mic_disconnect_done(GObject *source, GAsyncResult *res, void *data)
+{
+    (void)data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) result = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source),
+                                                               res, &error);
+    if (!result && !app.stopping) {
+        autoconnect_cancel_mic_reset(app.autoconnect);
+        g_message("HD microphone: device reset failed: %s", error->message);
     }
+}
+
+static void mic_recover(bool full, void *user_data)
+{
+    (void)user_data;
+    if (!full) {
+        aap_link_reopen(app.link);
+        return;
+    }
+
+    /* A new AAP session can't repair a wedged Bluetooth transport. Only
+     * release our own worn pair, with no other host or handoff involved.
+     * Use the normal fresh-advert policy, never unconditional Connect. */
+    if (!app.sole_host || !app.link_trace || !aap_link_is_connected(app.link) ||
+        !(app.state.ear_detection.primary_in_ear || app.state.ear_detection.secondary_in_ear) ||
+        !connected_are_watched() || !app.config.auto_connect)
+        return;
+    g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, NULL);
+    if (!bus || !autoconnect_prepare_mic_reset(app.autoconnect, app.device_path))
+        return;
+    g_message("HD microphone: no audio after control recovery, reconnecting the worn pair");
+    g_dbus_connection_call(bus, "org.bluez", app.device_path, "org.bluez.Device1",
+                           "Disconnect", NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 10000,
+                           NULL, mic_disconnect_done, NULL);
 }
 
 static void handoff_pause_players(void *user_data)
@@ -773,10 +808,6 @@ static void on_set_hd_mic(bool enabled, void *user_data)
     (void)user_data;
     app.config.hd_mic = enabled;
     config_save(&app.config);
-    if (app.hd_mic_pause_id > 0) {
-        g_source_remove(app.hd_mic_pause_id);
-        app.hd_mic_pause_id = 0;
-    }
     hd_mic_set_enabled(app.hd_mic, enabled);
     dbus_service_set_hd_mic(app.dbus_service, app.hd_mic != NULL, enabled);
 }
@@ -853,8 +884,6 @@ static void cleanup(void)
     app.hd_mic = NULL;
     if (app.hd_mic_output_id > 0)
         g_source_remove(app.hd_mic_output_id);
-    if (app.hd_mic_pause_id > 0)
-        g_source_remove(app.hd_mic_pause_id);
     autoconnect_free(app.autoconnect);
     app.autoconnect = NULL;
 
@@ -999,6 +1028,7 @@ int main(int argc, char *argv[])
         .disconnected = on_link_disconnected,
         .packet = on_link_packet,
         .ready = on_link_ready,
+        .reopening = on_link_reopening,
     };
     app.link = aap_link_new(&link_callbacks, NULL);
     controls_init(&app.controls, &app.device, app.link, app.dbus_service);
@@ -1015,6 +1045,8 @@ int main(int argc, char *argv[])
     static const HdMicCallbacks hd_mic_callbacks = {
         .send = link_send,
         .capture_changed = hd_mic_capture_changed,
+        .can_retry = mic_can_retry,
+        .recover = mic_recover,
     };
     app.hd_mic = hd_mic_new(&hd_mic_callbacks, NULL);
     hd_mic_set_enabled(app.hd_mic, app.config.hd_mic);

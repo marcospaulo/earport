@@ -43,6 +43,11 @@ void autoconnect_set_enabled(AutoConnect *ac, bool enabled);
 void autoconnect_set_airpods_connected(AutoConnect *ac, bool connected,
                                        const char *adapter_path);
 
+/* Reserve a single recovery for a stuck microphone. Reconnection still
+ * requires the same pair to advertise that it is worn and available. */
+bool autoconnect_prepare_mic_reset(AutoConnect *ac, const char *device_path);
+void autoconnect_cancel_mic_reset(AutoConnect *ac);
+
 /* Reason for a matching link closing. A local disconnect stays manual. */
 void autoconnect_link_closed(AutoConnect *ac, const char *device_path, bool left);
 
@@ -67,7 +72,7 @@ void autoconnect_set_in_use_callback(AutoConnect *ac, AutoConnectInUseCallback c
                                      void *user_data);
 
 /* A lost link may leave the pods on an idle host. Only actual ongoing
- * playback, never recent desktop input alone, may move them back. */
+ * playback or HD capture, never desktop input alone, may move them back. */
 void autoconnect_set_playing_callback(AutoConnect *ac, AutoConnectInUseCallback callback,
                                       void *user_data);
 

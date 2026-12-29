@@ -107,7 +107,7 @@ if pipewire_dep.found()
 endif
 if hd_mic_deps.length() > 0
     test_hd_mic = executable('test-hd-mic',
-        files('tests/test_hd_mic.c', 'src/hd_mic.c', 'src/aap_protocol.c'),
+        files('tests/test_hd_mic.c', 'src/aap_protocol.c'),
         include_directories: include_directories('src'),
         dependencies: [glib_dep, m_dep, hd_mic_deps],
     )

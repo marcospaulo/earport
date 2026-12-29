@@ -90,6 +90,8 @@ struct AutoConnect {
     AutoConnectInUseCallback playing;
     void *playing_data;
     bool lost_link;
+    gint64 mic_reset_until_us;
+    gint64 last_mic_reset_us;
     gint64 last_recovery_us, prior_recovery_us;
 
     guint scan_timer_id;         /* Periodic short scans */
@@ -134,6 +136,7 @@ static void cancel_recovery(AutoConnect *ac)
     ac->retries = 0;
     ac->retry_idle = false;
     ac->lost_link = false;
+    ac->mic_reset_until_us = 0;
 }
 
 static gboolean rescan(gpointer user_data)
@@ -163,6 +166,30 @@ static void on_device_connect_done(bool connected, const char *error, void *user
     ac->retry_timer_id = g_timeout_add(RECOVERY_DELAY_MS * ac->retries, rescan, ac);
 }
 
+static bool can_recover(AutoConnect *ac, gint64 now)
+{
+    return !ac->prior_recovery_us || now - ac->prior_recovery_us >= 60 * G_USEC_PER_SEC;
+}
+
+bool autoconnect_prepare_mic_reset(AutoConnect *ac, const char *device_path)
+{
+    gint64 now = g_get_monotonic_time();
+    if (!ac->enabled || !ac->airpods_connected || !ac->has_irk || !can_recover(ac, now) ||
+        (ac->last_mic_reset_us && now - ac->last_mic_reset_us < 120 * G_USEC_PER_SEC))
+        return false;
+    g_autofree char *watched = bluez_device_path(ac->adapter_path, ac->irk_address);
+    if (g_strcmp0(device_path, watched) != 0)
+        return false;
+    ac->last_mic_reset_us = now;
+    ac->mic_reset_until_us = now + 10 * G_USEC_PER_SEC;
+    return true;
+}
+
+void autoconnect_cancel_mic_reset(AutoConnect *ac)
+{
+    ac->mic_reset_until_us = 0;
+}
+
 /* BlueZ can emit Disconnected before or after Connected=false. Keep the
  * reason for the followed pair, and only act after BOTH signals. */
 void autoconnect_link_closed(AutoConnect *ac, const char *device_path, bool left)
@@ -173,12 +200,13 @@ void autoconnect_link_closed(AutoConnect *ac, const char *device_path, bool left
     if (g_strcmp0(device_path, watched) != 0)
         return;
 
+    gint64 now = g_get_monotonic_time();
+    bool mic_reset = ac->mic_reset_until_us > now;
     cancel_recovery(ac);
-    if (left) {
-        gint64 now = g_get_monotonic_time();
+    if (left || mic_reset) {
         /* Don't fight a phone that repeatedly takes the pods back, even
          * if BlueZ briefly reported success on every attempt. */
-        if (ac->prior_recovery_us && now - ac->prior_recovery_us < 60 * G_USEC_PER_SEC)
+        if (!can_recover(ac, now))
             return;
         ac->lost_link = true;
         ac->recover_until_us = now + RECOVERY_WINDOW_US;
@@ -346,8 +374,13 @@ static void on_ble_advert(const char *address, const uint8_t *data, size_t len, 
                                                   : AUTOCONNECT_TRIGGER_EARS))
             try_connect(ac, login ? "already wearing at login" : "worn and available again",
                         true, allow_idle);
-        else if (info.connection_state != PROXIMITY_CONN_UNCLASSIFIED || !info.in_ear)
+        else if (!info.in_ear ||
+                 (info.connection_state != PROXIMITY_CONN_UNCLASSIFIED &&
+                  !(ac->lost_link && allow_idle &&
+                    info.connection_state == PROXIMITY_CONN_HANGING_UP)))
             ac->recover_until_us = 0;
+        /* A just-ended session can briefly report hanging up. Wait for a
+         * fresh idle advert within the same window, never connect on it. */
     }
 
     /* React to the pods being put in, not to them being in: after a manual
@@ -606,6 +639,7 @@ void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *ir
     cancel_recovery(ac);
     ac->advertised_model = 0;
     ac->last_recovery_us = ac->prior_recovery_us = 0;
+    ac->last_mic_reset_us = 0;
     memcpy(ac->irk, irk, sizeof(ac->irk));
     ac->has_irk = true;
     ac->has_enc = false;   /* Belonged to the previous AirPods, if any */

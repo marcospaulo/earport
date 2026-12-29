@@ -384,6 +384,36 @@ static void test_leave_alone(void)
     }
 }
 
+static void test_mic_reset(void)
+{
+    for (int mode = 0; mode < 3; mode++) {
+        AutoConnect *ac = autoconnect_ready(true);
+        bool recording = true;
+        autoconnect_set_playing_callback(ac, playing_now, &recording);
+        autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+        g_assert_false(autoconnect_prepare_mic_reset(ac, FAKE_ADAPTER_PATH "/dev_other"));
+        g_assert_true(autoconnect_prepare_mic_reset(ac, AIRPODS_PATH));
+        if (mode == 1)
+            autoconnect_cancel_mic_reset(ac);
+        autoconnect_link_closed(ac, AIRPODS_PATH, false);
+        autoconnect_set_airpods_connected(ac, false, NULL);
+        fake_bluez_run(120);
+        wait_next_scan();
+        if (mode == 0) {
+            send_advert(STATUS_IN_EAR, PROXIMITY_CONN_HANGING_UP);
+            fake_bluez_settle();
+            g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
+            wait_next_scan();
+        }
+        send_advert(STATUS_IN_EAR, mode == 2 ? PROXIMITY_CONN_CALL : PROXIMITY_CONN_IDLE);
+        fake_bluez_settle();
+        g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, mode == 0 ? 1 : 0);
+        autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+        g_assert_false(autoconnect_prepare_mic_reset(ac, AIRPODS_PATH));
+        autoconnect_free(ac);
+    }
+}
+
 static void test_cancel_recovery(void)
 {
     for (int manual = 0; manual <= 1; manual++) {
@@ -708,6 +738,7 @@ int main(int argc, char **argv)
     g_test_add_func("/autoconnect/link-loss", test_link_loss);
     g_test_add_func("/autoconnect/playing-link-loss", test_playing_link_loss);
     g_test_add_func("/autoconnect/leave-alone", test_leave_alone);
+    g_test_add_func("/autoconnect/mic-reset", test_mic_reset);
     g_test_add_func("/autoconnect/cancel-recovery", test_cancel_recovery);
     g_test_add_func("/autoconnect/login-and-retry", test_login_and_retry);
     g_test_add_func("/autoconnect/quick-playback", test_quick_playback);
