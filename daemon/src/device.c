@@ -113,6 +113,7 @@ void device_session_started(Device *dev, const char *address, const char *name,
 
 void device_session_ended(Device *dev)
 {
+    dev->audio_source_type = AAP_AUDIO_SOURCE_NONE;
     if (dev->state->connected) {
         dbus_service_emit_device_disconnected(dev->dbus,
                                                dev->state->device_address,

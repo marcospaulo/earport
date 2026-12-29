@@ -28,6 +28,7 @@ typedef struct {
     int disconnected;
     int batteries;
     int ready;
+    int reopening;
     AapLink *link;
 } Fixture;
 
@@ -69,6 +70,11 @@ static void on_ready(void *user_data)
     f->ready++;
 }
 
+static void reopening(void *data)
+{
+    ((Fixture *)data)->reopening++;
+}
+
 static void fixture_setup(Fixture *f, gconstpointer data)
 {
     (void)data;
@@ -77,6 +83,7 @@ static void fixture_setup(Fixture *f, gconstpointer data)
         .disconnected = on_disconnected,
         .packet = on_packet,
         .ready = on_ready,
+        .reopening = reopening,
     };
 
     fake_bt_reset();
@@ -491,6 +498,24 @@ static void test_watchdog_no_fight(Fixture *f, gconstpointer data)
     g_assert_cmpint(f->disconnected, ==, 0);
 }
 
+static void test_mic_reopen(Fixture *f, gconstpointer data)
+{
+    (void)data;
+    g_assert_false(aap_link_reopen(f->link));
+    aap_link_device_connected(f->link, ADDRESS, "AirPods Pro");
+    fake_bt_receive(battery, sizeof(battery));
+    g_assert_true(aap_link_reopen(f->link));
+    g_assert_false(aap_link_reopen(f->link));
+    g_assert_false(aap_link_is_ready(f->link));
+    RUN_UNTIL(fake_bt.connect_count == 2);
+    g_assert_false(aap_link_is_ready(f->link));
+    fake_bt_receive(battery, sizeof(battery));
+    g_assert_cmpint(f->reopening, ==, 1);
+    g_assert_cmpint(f->ready, ==, 2);
+    g_assert_cmpint(f->connected, ==, 1);
+    g_assert_cmpint(f->disconnected, ==, 0);
+}
+
 int main(int argc, char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
@@ -500,6 +525,7 @@ int main(int argc, char *argv[])
 #define ADD(path, func) \
     g_test_add(path, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
+    ADD("/link/mic-reopen", test_mic_reopen);
     ADD("/link/handshake", test_handshake);
     ADD("/link/battery-stops-retries", test_battery_stops_retries);
     ADD("/link/ready-once-per-link", test_ready_once_per_link);

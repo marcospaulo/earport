@@ -22,6 +22,9 @@ void hd_mic_set_enabled(HdMic *mic, bool enabled) { (void)mic; (void)enabled; }
 void hd_mic_set_name(HdMic *mic, const char *name) { (void)mic; (void)name; }
 void hd_mic_set_connected(HdMic *mic, bool connected) { (void)mic; (void)connected; }
 void hd_mic_set_ready(HdMic *mic) { (void)mic; }
+void hd_mic_set_metadata(HdMic *mic) { (void)mic; }
+void hd_mic_reopening(HdMic *mic) { (void)mic; }
+bool hd_mic_in_use(HdMic *mic) { (void)mic; return false; }
 void hd_mic_audio(HdMic *mic, const AapMicAudio *audio) { (void)mic; (void)audio; }
 bool hd_mic_toggle_mute(HdMic *mic, bool *muted) { (void)mic; (void)muted; return false; }
 
@@ -71,7 +74,8 @@ static const uint8_t ELD_ASC[] = { 0xF8, 0xE6, 0x30, 0x00 };
  * They drop this computer as the pods switch and come back within seconds;
  * without the source, the application moves to another microphone for good. */
 #ifndef HD_MIC_KEEP_MS
-#define HD_MIC_KEEP_MS 15000
+/* A real radio timeout took 21 s to reconnect, then 20 s to settle. */
+#define HD_MIC_KEEP_MS 60000
 #endif
 
 struct HdMic {
@@ -102,6 +106,13 @@ struct HdMic {
 
     GHashTable *links;      /* Links leaving our source (ids) */
     bool capturing;
+    guint watchdog_id;
+    gint64 retry_at;
+    gint64 handshake_deadline;
+    bool metadata;
+    gint64 partial_start_us;    /* Waiting for full setup after an AAP repair */
+    unsigned retries;
+    bool reset_requested;   /* At most one Bluetooth reset per open recording */
     bool muted;             /* The source's mute, whoever set it */
 
     float ring[RING_SIZE];
@@ -142,14 +153,91 @@ static gboolean unmute_cb(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
-static void start_capture(HdMic *mic)
+bool hd_mic_in_use(HdMic *mic)
 {
-    cancel_unmute(mic);
-    mic->capturing = true;
+    return mic && mic->enabled && mic->capturing && !mic->muted &&
+           g_hash_table_size(mic->links) > 0;
+}
+
+static void clear_audio(HdMic *mic)
+{
     mic->ring_fill = 0;
     mic->primed = false;
     mic->gain = MAX_GAIN;
     avcodec_flush_buffers(mic->codec);
+}
+
+/* Battery, ear and even "microphone" announcements kept arriving when no
+ * audio followed MIC_START. Only decoded frames establish audio health.
+ * Quiet frames count too. All callbacks run on the same GLib context. */
+static void check_stream(HdMic *mic, gint64 now)
+{
+    if (!hd_mic_in_use(mic) || !mic->connected ||
+        (mic->callbacks.can_retry && !mic->callbacks.can_retry(mic->user_data))) {
+        mic->retry_at = now + 2 * G_USEC_PER_SEC;
+        mic->retries = 0;
+        return;
+    }
+    if (now < mic->retry_at)
+        return;
+
+    /* Before the first battery reply, AapLink already owns the handshake
+     * retries. A premature MIC_START can stall the AirPods. */
+    if (!mic->ready) {
+        /* AapLink exhausts two rounds of retries in about 25 s. Give it
+         * another opportunity only while a client still needs audio. */
+        if (now >= mic->handshake_deadline) {
+            mic->handshake_deadline = now + 30 * G_USEC_PER_SEC;
+            mic->callbacks.recover(false, mic->user_data);
+        }
+        return;
+    }
+
+    if (mic->retries == 0) {
+        g_message("HD microphone: no decoded frames, restarting the stream");
+        clear_audio(mic);
+        mic->retries = 1;
+        mic->retry_at = now + 3 * G_USEC_PER_SEC;
+        /* AapLink spaces these commands out. */
+        mic->callbacks.send(AAP_PKT_MIC_STOP, AAP_MIC_STOP_SIZE, mic->user_data);
+        mic->callbacks.send(AAP_PKT_REQUEST_NOTIFICATIONS, AAP_REQUEST_NOTIF_SIZE, mic->user_data);
+        mic->callbacks.send(AAP_PKT_MIC_START, AAP_MIC_START_SIZE, mic->user_data);
+    } else if (mic->retries == 1) {
+        g_message("HD microphone: still no frames, renewing the control channel");
+        mic->retries = 2;
+        mic->retry_at = now + 21 * G_USEC_PER_SEC;
+        mic->callbacks.recover(false, mic->user_data);
+    } else {
+        /* Let delayed metadata arrive before considering a device reset.
+         * After this, retry only the stream at a low rate. */
+        mic->retry_at = now + 30 * G_USEC_PER_SEC;
+        if (!mic->reset_requested) {
+            mic->reset_requested = true;
+            mic->callbacks.recover(true, mic->user_data);
+        } else {
+            g_message("HD microphone: waiting for frames, requesting the stream again");
+            clear_audio(mic);
+            mic->callbacks.send(AAP_PKT_MIC_START, AAP_MIC_START_SIZE, mic->user_data);
+        }
+    }
+}
+
+static gboolean check_stream_cb(gpointer data)
+{
+    check_stream(data, g_get_monotonic_time());
+    return G_SOURCE_CONTINUE;
+}
+
+static void start_capture(HdMic *mic)
+{
+    cancel_unmute(mic);
+    mic->capturing = true;
+    clear_audio(mic);
+    mic->reset_requested = false;
+    mic->handshake_deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+    mic->retries = 0;
+    mic->retry_at = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+    mic->watchdog_id = g_timeout_add(500, check_stream_cb, mic);
     if (mic->ready) {
         g_message("HD microphone: recording, starting the AirPods' stream");
         mic->callbacks.send(AAP_PKT_MIC_START, AAP_MIC_START_SIZE, mic->user_data);
@@ -173,6 +261,7 @@ static void stop_capture(HdMic *mic)
     if (!mic->capturing)
         return;
     mic->capturing = false;
+    g_clear_handle_id(&mic->watchdog_id, g_source_remove);
     g_message("HD microphone: no more recording, stopping the AirPods' stream");
     if (mic->muted && mic->unmute_id == 0)
         mic->unmute_id = g_timeout_add(HD_MIC_CALL_END_MS, unmute_cb, mic);
@@ -215,7 +304,8 @@ static void ring_push(HdMic *mic, const float *samples, size_t n)
 
 void hd_mic_audio(HdMic *mic, const AapMicAudio *audio)
 {
-    if (mic == NULL || !mic->capturing)
+    if (mic == NULL || !mic->capturing || !mic->ready || !mic->connected ||
+        g_hash_table_size(mic->links) == 0)
         return;
 
     size_t offset = 0, len;
@@ -229,6 +319,13 @@ void hd_mic_audio(HdMic *mic, const AapMicAudio *audio)
         if (avcodec_send_packet(mic->codec, mic->packet) < 0 ||
             avcodec_receive_frame(mic->codec, mic->frame) < 0)
             continue;   /* A lost frame: a 7.5 ms gap */
+        if (mic->frame->nb_samples <= 0)
+            continue;
+        if (mic->retries)
+            g_message("HD microphone: decoded audio resumed");
+        mic->retries = 0;
+        mic->partial_start_us = 0;
+        mic->retry_at = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
         /* The native decoder gives planar float */
         ring_push(mic, (const float *)mic->frame->data[0], (size_t)mic->frame->nb_samples);
     }
@@ -256,8 +353,10 @@ static void on_process(void *data)
         return;
     struct spa_data *d = &b->buffer->datas[0];
     float *dst = d->data;
-    if (dst == NULL)
+    if (dst == NULL) {
+        pw_stream_queue_buffer(mic->stream, b);
         return;
+    }
 
     size_t n = d->maxsize / sizeof(float);
     if (b->requested > 0 && b->requested < n)
@@ -310,6 +409,8 @@ static void on_global(void *data, uint32_t id, uint32_t permissions, const char 
     cancel_stop(mic);
     if (!mic->capturing)
         start_capture(mic);
+    else if (g_hash_table_size(mic->links) == 1)
+        mic->retry_at = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
 }
 
 static gboolean stop_cb(gpointer user_data)
@@ -327,8 +428,10 @@ static void on_global_remove(void *data, uint32_t id)
 {
     HdMic *mic = data;
     if (g_hash_table_remove(mic->links, GUINT_TO_POINTER(id)) &&
-        g_hash_table_size(mic->links) == 0 && mic->stop_id == 0)
+        g_hash_table_size(mic->links) == 0 && mic->stop_id == 0) {
+        clear_audio(mic);
         mic->stop_id = g_timeout_add(HD_MIC_STOP_DELAY_MS, stop_cb, mic);
+    }
 }
 
 static const struct pw_registry_events registry_events = {
@@ -602,7 +705,8 @@ void hd_mic_set_connected(HdMic *mic, bool connected)
     if (mic == NULL)
         return;
     mic->connected = connected;
-    mic->ready = false;
+    hd_mic_reopening(mic);
+    mic->retries = 0;
     update(mic);
     /* Back while the source was kept: announced again, as a new recording
      * (the settings it changes on the AirPods were reset on connection) */
@@ -610,16 +714,53 @@ void hd_mic_set_connected(HdMic *mic, bool connected)
         mic->callbacks.capture_changed(true, mic->user_data);
 }
 
+void hd_mic_reopening(HdMic *mic)
+{
+    if (!mic)
+        return;
+    mic->ready = false;
+    mic->metadata = false;
+    mic->partial_start_us = 0;
+    mic->handshake_deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+    if (mic->capturing)
+        clear_audio(mic);
+}
+
 void hd_mic_set_ready(HdMic *mic)
 {
     if (mic == NULL || mic->ready)
         return;
     mic->ready = true;
-    if (mic->capturing) {
+    if (hd_mic_in_use(mic)) {
         g_message("HD microphone: AirPods ready, starting their stream");
-        avcodec_flush_buffers(mic->codec);   /* A new stream, after a drop */
+        clear_audio(mic);
+        gint64 now = g_get_monotonic_time();
+        /* Some Pro 3 sessions took 20 s to deliver the model. Only allow
+         * this extra time on a partial handshake after stream repair. */
+        mic->partial_start_us = mic->retries == 2 && !mic->metadata ? now : 0;
+        mic->retry_at = now + (mic->partial_start_us ? 21 : mic->retries == 2 ? 3 : 2)
+                              * G_USEC_PER_SEC;
         mic->callbacks.send(AAP_PKT_MIC_START, AAP_MIC_START_SIZE, mic->user_data);
     }
+}
+
+void hd_mic_set_metadata(HdMic *mic)
+{
+    if (!mic || mic->metadata)
+        return;
+    mic->metadata = true;
+    if (!mic->partial_start_us || mic->retries != 2 || mic->reset_requested ||
+        !hd_mic_in_use(mic) || !mic->ready ||
+        (mic->callbacks.can_retry && !mic->callbacks.can_retry(mic->user_data)))
+        return;
+
+    gint64 now = g_get_monotonic_time();
+    if (now - mic->partial_start_us >= 2 * G_USEC_PER_SEC) {
+        /* MIC_START may have been ignored during partial setup. */
+        g_message("HD microphone: setup completed late, requesting audio again");
+        mic->callbacks.send(AAP_PKT_MIC_START, AAP_MIC_START_SIZE, mic->user_data);
+    }
+    mic->retry_at = now + 3 * G_USEC_PER_SEC;
 }
 
 #endif /* HAVE_HD_MIC */

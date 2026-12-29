@@ -29,6 +29,10 @@ typedef struct {
     /* The AirPods' stream started (an application records) or stopped;
      * started again when the AirPods come back while it still records */
     void (*capture_changed)(bool capturing, void *user_data);
+    /* Suppress retries during a handoff or a call on another host. */
+    bool (*can_retry)(void *user_data);
+    /* Restore the control channel first, the Bluetooth device as a last resort. */
+    void (*recover)(bool full, void *user_data);
 } HdMicCallbacks;
 
 typedef struct HdMic HdMic;
@@ -45,9 +49,16 @@ void hd_mic_set_name(HdMic *mic, const char *name);
 /* The AAP link to the AirPods opened or closed */
 void hd_mic_set_connected(HdMic *mic, bool connected);
 
+/* A silent AAP re-open keeps the PipeWire source, but needs a new MIC_START. */
+void hd_mic_reopening(HdMic *mic);
+bool hd_mic_in_use(HdMic *mic);
+
 /* The AirPods answer the notification request (first battery packet): a
  * MIC_START sent before is ignored, and stalls the AirPods for a while */
 void hd_mic_set_ready(HdMic *mic);
+
+/* The model and controls can arrive long after the battery notification. */
+void hd_mic_set_metadata(HdMic *mic);
 
 /* A microphone audio packet from the AirPods */
 void hd_mic_audio(HdMic *mic, const AapMicAudio *audio);
