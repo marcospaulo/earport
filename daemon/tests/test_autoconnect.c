@@ -487,8 +487,13 @@ static void test_playback_busy(void)
     g_assert_cmpint(fake_bluez_wait_calls("StopDiscovery", 2), ==, 2);
     g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
 
-    /* Paused within the window: connected */
+    /* AirPods Pro 3 can send an unclassified state. Wait for a
+     * positive indication but never connect on that signal alone. */
     autoconnect_on_playback_started(ac);
+    send_advert(STATUS_IN_EAR, 0x08);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
+    g_assert_cmpint(fake_bluez_calls("StopDiscovery"), ==, 2);
+    /* Paused within the window: connected */
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_MUSIC);
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
     g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);

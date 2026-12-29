@@ -58,6 +58,7 @@
 /* A BlueZ reply may outlive the scan, the watched pair or the daemon. */
 typedef struct {
     AutoConnect *owner;
+    GCancellable *lifetime;
 } Attempt;
 
 struct AutoConnect {
@@ -119,6 +120,7 @@ static gboolean scan_cycle_cb(gpointer user_data);
 static void cancel_recovery(AutoConnect *ac)
 {
     if (ac->attempt != NULL) {
+        g_cancellable_cancel(ac->attempt->lifetime);
         ac->attempt->owner = NULL;
         ac->attempt = NULL;
     }
@@ -145,6 +147,7 @@ static void on_device_connect_done(bool connected, const char *error, void *user
 {
     g_autofree Attempt *attempt = user_data;
     AutoConnect *ac = attempt->owner;
+    g_object_unref(attempt->lifetime);
     if (ac == NULL)
         return;
     ac->attempt = NULL;
@@ -201,10 +204,11 @@ static void try_connect(AutoConnect *ac, const char *reason, bool recovery, bool
     ac->retry_idle = allow_idle;
     ac->attempt = g_new0(Attempt, 1);
     ac->attempt->owner = ac;
+    ac->attempt->lifetime = g_cancellable_new();
 
     g_autofree char *path = bluez_device_path(ac->adapter_path, ac->irk_address);
     g_message("Connecting to the AirPods automatically (%s)", reason);
-    bluez_device_connect(path, true, on_device_connect_done, ac->attempt);
+    bluez_device_connect(path, ac->attempt->lifetime, on_device_connect_done, ac->attempt);
 }
 
 static bool in_use(AutoConnect *ac)
@@ -333,7 +337,7 @@ static void on_ble_advert(const char *address, const uint8_t *data, size_t len, 
                                                   : AUTOCONNECT_TRIGGER_EARS))
             try_connect(ac, login ? "already wearing at login" : "worn and available again",
                         true, allow_idle);
-        else
+        else if (info.connection_state != PROXIMITY_CONN_UNCLASSIFIED || !info.in_ear)
             ac->recover_until_us = 0;
     }
 
@@ -367,7 +371,7 @@ static gboolean playback_window_cb(gpointer user_data)
     ac->playback_window_id = 0;
     ac->playback_pending = false;
     ble_scanner_stop(ac->ble_scanner);
-    g_message(ac->playback_seen_busy ? "Not connecting: the AirPods are in use by another device"
+    g_message(ac->playback_seen_busy ? "Not connecting: the AirPods did not report availability"
                                      : "Not connecting: the AirPods were not seen nearby");
     return G_SOURCE_REMOVE;
 }

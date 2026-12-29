@@ -24,6 +24,7 @@ typedef enum {
     PROXIMITY_CONN_MUSIC = 0x05,
     PROXIMITY_CONN_CALL = 0x06,
     PROXIMITY_CONN_RINGING = 0x07,
+    PROXIMITY_CONN_UNCLASSIFIED = 0x08, /* Observed on Pro 3, meaning unconfirmed */
     PROXIMITY_CONN_HANGING_UP = 0x09,
 } ProximityConnectionState;
 
@@ -77,7 +78,8 @@ typedef enum {
 bool autoconnect_allowed(const ProximityInfo *info, AutoConnectTrigger trigger);
 
 /* Whether the AirPods may soon be free for playback here: right after a
- * pause on the other device they still report music for 2-3 s */
+ * pause the other device can still report music for 2-3 s. Wait for
+ * a definite answer after an unclassified Pro 3 advert as well. */
 bool autoconnect_worth_waiting(const ProximityInfo *info);
 
 #endif /* BLE_PROXIMITY_H */

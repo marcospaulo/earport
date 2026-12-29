@@ -277,7 +277,9 @@ static void method_call(GDBusConnection *connection, const char *sender, const c
     }
     g_mutex_unlock(&fake.lock);
 
-    if (error != NULL)
+    if (g_strcmp0(error, "no-reply") == 0)
+        g_object_unref(invocation);
+    else if (error != NULL)
         g_dbus_method_invocation_return_dbus_error(invocation, error, "Failed (fake)");
     else
         g_dbus_method_invocation_return_value(invocation, NULL);

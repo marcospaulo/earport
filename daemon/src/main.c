@@ -640,7 +640,7 @@ static void connect_airpods(void *user_data)
 {
     (void)user_data;
     if (app.device_path != NULL)
-        bluez_device_connect(app.device_path, false, on_airpods_connected, NULL);
+        bluez_device_connect(app.device_path, NULL, on_airpods_connected, NULL);
 }
 
 static void on_connect_requested(bool connected, const char *error, void *user_data)
@@ -661,7 +661,7 @@ static bool connect_on_request(void *user_data)
         return false;
     g_message("Connecting the AirPods on request");
     char *path = nearby_device_path(address);
-    bluez_device_connect(path, false, on_connect_requested, NULL);
+    bluez_device_connect(path, NULL, on_connect_requested, NULL);
     g_free(path);
     return true;
 }

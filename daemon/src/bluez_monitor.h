@@ -103,10 +103,11 @@ typedef void (*BluezConnectCallback)(bool connected, const char *error, void *us
  * when unavailable. BlueZ answers "busy" while a connection is under way,
  * and keeps answering it once one got stuck (after the AirPods bounced
  * between hosts): if the device is still not connected a little later,
- * Disconnect cancels the stuck one, then one more try. Automatic requests
- * instead return the error for a fresh proximity check, never disconnect
- * another request and never fall back to a generic connection. */
-void bluez_device_connect(const char *device_path, bool automatic,
+ * Disconnect cancels the stuck one, then one more try. Pass NULL for
+ * explicit connections. Automatic requests supply their lifetime token,
+ * leave busy peers alone and only cancel a timed-out request while the
+ * same attempt is current and BlueZ confirms the pair is disconnected. */
+void bluez_device_connect(const char *device_path, GCancellable *automatic,
                           BluezConnectCallback callback, void *user_data);
 
 #endif /* BLUEZ_MONITOR_H */
