@@ -71,6 +71,7 @@ struct AutoConnect {
     uint8_t irk[AAP_PROXIMITY_KEY_SIZE];
     bool has_irk;
     bool pro3_idle_08;
+    uint16_t advertised_model;
     uint8_t enc[AAP_PROXIMITY_KEY_SIZE];   /* Decrypts the battery */
     bool has_enc;
     uint16_t model;              /* AirPodsModel, 0 until known */
@@ -312,6 +313,7 @@ static void on_ble_advert(const char *address, const uint8_t *data, size_t len, 
     if (ac->pro3_idle_08 && info.model == AIRPODS_MODEL_PRO_3 &&
         info.connection_state == PROXIMITY_CONN_UNCLASSIFIED)
         info.connection_state = PROXIMITY_CONN_IDLE;
+    ac->advertised_model = info.model;
     if (info.model != ac->model)
         autoconnect_set_model(ac, info.model);
 
@@ -602,6 +604,7 @@ void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *ir
         return;
 
     cancel_recovery(ac);
+    ac->advertised_model = 0;
     ac->last_recovery_us = ac->prior_recovery_us = 0;
     memcpy(ac->irk, irk, sizeof(ac->irk));
     ac->has_irk = true;
@@ -620,6 +623,13 @@ void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *ir
 const char *autoconnect_get_address(AutoConnect *ac)
 {
     return ac->has_irk ? ac->irk_address : NULL;
+}
+
+uint16_t autoconnect_advertised_model(AutoConnect *ac, const char *address)
+{
+    if (!address || !ac->irk_address || g_ascii_strcasecmp(address, ac->irk_address) != 0)
+        return 0;
+    return ac->advertised_model;
 }
 
 void autoconnect_set_model(AutoConnect *ac, uint16_t model)

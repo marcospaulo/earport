@@ -36,7 +36,8 @@ typedef struct {
 void device_init(Device *dev, AirPodsState *state, DbusService *dbus, MediaControl *media);
 
 /* A session with the AirPods started: apply their saved profile */
-void device_session_started(Device *dev, const char *address, const char *name);
+void device_session_started(Device *dev, const char *address, const char *name,
+                            AirPodsModel advertised_model);
 
 /* The session ended: tell clients and forget the state */
 void device_session_ended(Device *dev);

@@ -82,6 +82,7 @@ struct AapLink {
     guint notif_retry_timeout_id;
     int notif_retry_attempts;
     bool battery_received;
+    bool metadata_received;
 
     /* Silent L2CAP reconnect when battery info never arrives */
     bool silent_reconnect;       /* Reconnect in progress, hidden from clients */
@@ -256,6 +257,7 @@ static void start_notif_retry(AapLink *link)
 {
     cancel_notif_retry(link);
     link->battery_received = false;
+    link->metadata_received = false;
     link->notif_retry_attempts = 0;
     link->notif_retry_timeout_id = g_timeout_add(NOTIF_RETRY_INTERVAL_MS,
                                                   notif_retry_timeout_cb, link);
@@ -346,7 +348,13 @@ static gboolean request_proximity_keys_cb(gpointer user_data)
 {
     AapLink *link = user_data;
     link->keys_request_id = 0;
+    if (!aap_link_is_connected(link))
+        return G_SOURCE_REMOVE;
     aap_link_send(link, AAP_PKT_REQUEST_PROXIMITY_KEYS, AAP_PROXIMITY_KEYS_REQ_SIZE);
+    /* Battery and ear detection sometimes arrive without the model or
+     * controls. Ask once more after startup, without reopening the link. */
+    if (link->battery_received && !link->metadata_received)
+        aap_link_send(link, AAP_PKT_REQUEST_NOTIFICATIONS, AAP_REQUEST_NOTIF_SIZE);
     return G_SOURCE_REMOVE;
 }
 
@@ -376,6 +384,8 @@ static void on_bt_data_received(const uint8_t *data, size_t len, void *user_data
     }
 
     bool ready = false;
+    if (packet.type == AAP_PKT_TYPE_METADATA)
+        link->metadata_received = true;
     if (packet.type == AAP_PKT_TYPE_BATTERY) {
         ready = !link->battery_received;
         link->battery_received = true;

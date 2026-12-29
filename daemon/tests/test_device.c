@@ -60,7 +60,8 @@ static void replay_metadata(Fixture *f)
 /* What the AirPods send right after the handshake */
 static void replay_connection(Fixture *f)
 {
-    device_session_started(&f->device, "00:11:22:33:44:55", "AirPods Pro");
+    device_session_started(&f->device, "00:11:22:33:44:55", "AirPods Pro", AIRPODS_MODEL_PRO_3);
+    g_assert_cmpint(f->state.model, ==, AIRPODS_MODEL_PRO_3);
 
     replay_metadata(f);
     REPLAY(f, 0x04, 0x00, 0x04, 0x00, 0x09, 0x00, 0x0D, 0x02, 0x00, 0x00, 0x00);  /* ANC */

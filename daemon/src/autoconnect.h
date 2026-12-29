@@ -53,6 +53,9 @@ void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *ir
 /* Address of the AirPods watched, NULL if none */
 const char *autoconnect_get_address(AutoConnect *ac);
 
+/* Model from the watched pair's adverts, zero for a different or unseen device. */
+uint16_t autoconnect_advertised_model(AutoConnect *ac, const char *address);
+
 /* A player started on this computer */
 void autoconnect_on_playback_started(AutoConnect *ac);
 

@@ -48,7 +48,7 @@ static GTestDBus *test_bus;
 static void on_link_connected(const char *address, const char *name, void *user_data)
 {
     Fixture *f = user_data;
-    device_session_started(&f->device, address, name);
+    device_session_started(&f->device, address, name, AIRPODS_MODEL_UNKNOWN);
 }
 
 static void on_link_ready(void *user_data)

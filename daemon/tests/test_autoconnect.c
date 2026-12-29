@@ -513,6 +513,8 @@ static void test_pro3_idle(void)
 
     autoconnect_on_playback_started(ac);
     send_advert(STATUS_IN_EAR, 0x08); /* Pro 2 */
+    g_assert_cmpint(autoconnect_advertised_model(ac, AIRPODS), ==, AIRPODS_MODEL_PRO_2_USBC);
+    g_assert_cmpint(autoconnect_advertised_model(ac, "00:00:00:00:00:0B"), ==, 0);
     g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
     fake_bluez_set(rpa_path, "ManufacturerData", manufacturer_data(data, sizeof(data)), true);
     g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
