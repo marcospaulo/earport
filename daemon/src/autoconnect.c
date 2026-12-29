@@ -357,7 +357,7 @@ static gboolean playback_window_cb(gpointer user_data)
 
 void autoconnect_on_playback_started(AutoConnect *ac)
 {
-    if (!ac->enabled || !ac->has_irk || ac->airpods_connected)
+    if (!ac->enabled || !ac->has_irk || ac->airpods_connected || ac->attempt != NULL)
         return;
 
     /* The AirPods' state may have changed since the last periodic scan:
