@@ -17,8 +17,8 @@
 /* Scanning keeps bluetoothd, the system bus and the shell's Bluetooth code
  * busy (measured: ~4% CPU for bluetoothd when continuous), but AirPods
  * nearby answer within 0.5 s. So scan in short bursts that end at their
- * first advert, and scan right away when playback starts. Don't insist
- * when a connection attempt fails. */
+ * first advert, and scan right away when playback starts. Retry only after
+ * a fresh advert confirms the buds are still worn and free. */
 #ifndef SCAN_INTERVAL_MS
 #define SCAN_INTERVAL_MS 30000
 #endif
@@ -27,15 +27,20 @@
 #endif
 /* While the computer is in use, AirPods put in should come quickly */
 #ifndef IN_USE_SCAN_INTERVAL_MS
-#define IN_USE_SCAN_INTERVAL_MS 10000
+#define IN_USE_SCAN_INTERVAL_MS 4000
 #endif
 /* Long enough for AirPods paused on another device to report it (2-3 s) */
 #ifndef PLAYBACK_WINDOW_MS
-#define PLAYBACK_WINDOW_MS 8000
+#define PLAYBACK_WINDOW_MS 15000
 #endif
 #ifndef AUTOCONNECT_COOLDOWN_MS
 #define AUTOCONNECT_COOLDOWN_MS 30000
 #endif
+#ifndef RECOVERY_DELAY_MS
+#define RECOVERY_DELAY_MS 1500
+#endif
+#define RECOVERY_WINDOW_US (25 * G_USEC_PER_SEC)
+#define MAX_RETRIES 2
 #define DEFAULT_ADAPTER_PATH "/org/bluez/hci0"
 /* Not seen for this long: away, or the keys changed */
 #define NEARBY_TIMEOUT_MS (2 * SCAN_INTERVAL_MS + SCAN_INTERVAL_MS / 2)
@@ -49,6 +54,11 @@
 #define CASE_ABSENT_RETRY_MS (6 * CASE_REFRESH_MS)
 #define CASE_BURST_MS (CASE_REFRESH_MS * 2 / 5)
 #define CASE_TIMEOUT_MS (2 * CASE_REFRESH_MS + CASE_REFRESH_MS * 6 / 5)
+
+/* A BlueZ reply may outlive the scan, the watched pair or the daemon. */
+typedef struct {
+    AutoConnect *owner;
+} Attempt;
 
 struct AutoConnect {
     bool enabled;
@@ -85,6 +95,11 @@ struct AutoConnect {
     bool prev_in_ear;
     gint64 pods_seen_us;         /* Last advert of the pods, or when they left here */
     gint64 last_attempt_us;
+    Attempt *attempt;
+    guint retry_timer_id;
+    unsigned retries;
+    gint64 recover_until_us;
+    bool first_scan;
 };
 
 /* Whole seconds let GLib group the wakeups; tests shorten the delays */
@@ -94,25 +109,83 @@ static guint add_timeout(guint ms, GSourceFunc function, gpointer data)
                           : g_timeout_add(ms, function, data);
 }
 
-static void on_device_connect_done(bool connected, const char *error, void *user_data)
+static gboolean scan_cycle_cb(gpointer user_data);
+
+static void cancel_recovery(AutoConnect *ac)
 {
-    (void)user_data;
-    if (!connected)
-        g_message("Automatic connection failed: %s", error);
+    if (ac->attempt != NULL) {
+        ac->attempt->owner = NULL;
+        ac->attempt = NULL;
+    }
+    if (ac->retry_timer_id != 0) {
+        g_source_remove(ac->retry_timer_id);
+        ac->retry_timer_id = 0;
+    }
+    ac->recover_until_us = 0;
+    ac->retries = 0;
 }
 
-static void try_connect(AutoConnect *ac, const char *reason)
+static gboolean rescan(gpointer user_data)
+{
+    AutoConnect *ac = user_data;
+    ac->retry_timer_id = 0;
+    if (ac->enabled && !ac->airpods_connected && ac->has_irk)
+        scan_cycle_cb(ac);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_device_connect_done(bool connected, const char *error, void *user_data)
+{
+    g_autofree Attempt *attempt = user_data;
+    AutoConnect *ac = attempt->owner;
+    if (ac == NULL)
+        return;
+    ac->attempt = NULL;
+    if (connected)
+        return;
+    g_message("Automatic audio connection failed: %s", error);
+    if (ac->retries >= MAX_RETRIES)
+        return;
+    ac->retries++;
+    ac->recover_until_us = g_get_monotonic_time() + RECOVERY_WINDOW_US;
+    ac->retry_timer_id = g_timeout_add(RECOVERY_DELAY_MS * ac->retries, rescan, ac);
+}
+
+/* BlueZ can emit Disconnected before or after Connected=false. Keep the
+ * reason for the followed pair, and only act after BOTH signals. */
+void autoconnect_link_closed(AutoConnect *ac, const char *device_path, bool left)
+{
+    if (!ac->enabled || !ac->has_irk)
+        return;
+    g_autofree char *watched = bluez_device_path(ac->adapter_path, ac->irk_address);
+    if (g_strcmp0(device_path, watched) != 0)
+        return;
+
+    cancel_recovery(ac);
+    if (left) {
+        ac->recover_until_us = g_get_monotonic_time() + RECOVERY_WINDOW_US;
+        ac->retry_timer_id = g_timeout_add(RECOVERY_DELAY_MS, rescan, ac);
+    }
+}
+
+static void try_connect(AutoConnect *ac, const char *reason, bool recovery)
 {
     gint64 now = g_get_monotonic_time();
-    if (ac->last_attempt_us > 0 &&
+    if (ac->attempt != NULL || ac->retry_timer_id != 0)
+        return;
+    if (!recovery && ac->last_attempt_us > 0 &&
         now - ac->last_attempt_us < AUTOCONNECT_COOLDOWN_MS * 1000)
         return;
+    if (!recovery)
+        ac->retries = 0;
+    ac->recover_until_us = 0;
     ac->last_attempt_us = now;
+    ac->attempt = g_new0(Attempt, 1);
+    ac->attempt->owner = ac;
 
-    char *path = bluez_device_path(ac->adapter_path, ac->irk_address);
+    g_autofree char *path = bluez_device_path(ac->adapter_path, ac->irk_address);
     g_message("Connecting to the AirPods automatically (%s)", reason);
-    bluez_device_connect(path, on_device_connect_done, NULL);
-    g_free(path);
+    bluez_device_connect(path, true, on_device_connect_done, ac->attempt);
 }
 
 static bool in_use(AutoConnect *ac)
@@ -182,7 +255,7 @@ static void evaluate_playback_trigger(AutoConnect *ac, const ProximityInfo *info
 {
     if (autoconnect_allowed(info, AUTOCONNECT_TRIGGER_PLAYBACK)) {
         end_playback_wait(ac);
-        try_connect(ac, "playback started");
+        try_connect(ac, "playback started", false);
     } else if (autoconnect_worth_waiting(info)) {
         /* Maybe just paused on the other device: keep watching until the
          * end of the window */
@@ -229,14 +302,27 @@ static void on_ble_advert(const char *address, const uint8_t *data, size_t len, 
     }
     ac->pods_seen_us = now;
 
+    /* No new in-ear edge after a radio drop. Never reclaim an idle
+     * phone, or act on the last state from before the loss. */
+    bool resume = ac->recover_until_us > now;
+    bool login = ac->first_scan && in_use(ac);
+    ac->first_scan = false;
+    if (ac->enabled && (resume || login) && ac->retry_timer_id == 0) {
+        if (autoconnect_allowed(&info, login ? AUTOCONNECT_TRIGGER_PLAYBACK
+                                             : AUTOCONNECT_TRIGGER_EARS))
+            try_connect(ac, login ? "already wearing at login" : "worn and available again", true);
+        else
+            ac->recover_until_us = 0;
+    }
+
     /* React to the pods being put in, not to them being in: after a manual
      * disconnection, AirPods still in the ears must stay disconnected. With
      * the computer in use, as explicit a choice as starting playback here. */
-    if (ac->enabled && ac->prev_in_ear_known && !ac->prev_in_ear && info.in_ear) {
+    if (ac->enabled && !resume && !login && ac->prev_in_ear_known && !ac->prev_in_ear && info.in_ear) {
         bool here = in_use(ac);
         if (autoconnect_allowed(&info, here ? AUTOCONNECT_TRIGGER_PLAYBACK
                                             : AUTOCONNECT_TRIGGER_EARS))
-            try_connect(ac, here ? "AirPods put in, computer in use" : "AirPods put in");
+            try_connect(ac, here ? "AirPods put in, computer in use" : "AirPods put in", false);
         else
             g_message(info.connection_state == PROXIMITY_CONN_IDLE
                           ? "Not connecting the AirPods put in: on another device, computer not in use"
@@ -330,7 +416,7 @@ static gboolean scan_cycle_cb(gpointer user_data)
     bool pods_due = !ac->airpods_connected &&
                     (now - ac->pods_burst_us >=
                          (SCAN_INTERVAL_MS - IN_USE_SCAN_INTERVAL_MS / 2) * (gint64)1000 ||
-                     in_use(ac));
+                     in_use(ac) || ac->recover_until_us > now);
     if (!pods_due && !case_burst)
         return G_SOURCE_CONTINUE;
 
@@ -398,7 +484,8 @@ AutoConnect *autoconnect_new(bool enabled, AutoConnectNearbyCallback nearby_call
 
 void autoconnect_start(AutoConnect *ac)
 {
-    /* Maybe in the ears already, disconnected by hand: not a put in */
+    /* At login a free, worn pair can already be in range. */
+    ac->first_scan = ac->enabled && !ac->airpods_connected;
     ac->pods_seen_us = g_get_monotonic_time();
     update(ac);
 }
@@ -408,6 +495,7 @@ void autoconnect_free(AutoConnect *ac)
     if (ac == NULL)
         return;
 
+    cancel_recovery(ac);
     if (ac->scan_timer_id > 0)
         g_source_remove(ac->scan_timer_id);
     if (ac->burst_timer_id > 0)
@@ -423,6 +511,10 @@ void autoconnect_free(AutoConnect *ac)
 void autoconnect_set_enabled(AutoConnect *ac, bool enabled)
 {
     ac->enabled = enabled;
+    if (!enabled) {
+        ac->first_scan = false;
+        cancel_recovery(ac);
+    }
     /* Turned off while waiting for the AirPods after playback started */
     if (!enabled && ac->playback_pending)
         end_playback_wait(ac);
@@ -433,6 +525,13 @@ void autoconnect_set_airpods_connected(AutoConnect *ac, bool connected,
                                        const char *adapter_path)
 {
     ac->airpods_connected = connected;
+    ac->first_scan = false;
+    if (connected) {
+        cancel_recovery(ac);
+        ac->playback_pending = false;
+        if (ac->playback_window_id != 0)
+            end_playback_wait(ac);
+    }
     /* Just left: still in the ears if disconnected by hand */
     if (!connected)
         ac->pods_seen_us = g_get_monotonic_time();
@@ -450,6 +549,7 @@ void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *ir
     if (!changed)
         return;
 
+    cancel_recovery(ac);
     memcpy(ac->irk, irk, sizeof(ac->irk));
     ac->has_irk = true;
     ac->has_enc = false;   /* Belonged to the previous AirPods, if any */

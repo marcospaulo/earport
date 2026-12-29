@@ -231,7 +231,7 @@ static void on_connect_done(bool connected, const char *error, void *user_data)
 static void connect_and_wait(const char *path, Connected *result)
 {
     *result = (Connected){ 0 };
-    bluez_device_connect(path, on_connect_done, result);
+    bluez_device_connect(path, false, on_connect_done, result);
     gint64 end = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
     while (!result->done && g_get_monotonic_time() < end)
         g_main_context_iteration(NULL, FALSE);
@@ -249,25 +249,47 @@ static void test_connect(void)
     g_assert_true(result.connected);
     g_assert_null(result.error);
 
+    g_autoptr(GVariant) args = fake_bluez_last_call("ConnectProfile");
+    const char *uuid;
+    g_variant_get(args, "(&s)", &uuid);
+    g_assert_cmpstr(uuid, ==, "0000110b-0000-1000-8000-00805f9b34fb");
+    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+
     /* Refused: said so, nothing more */
-    fake_bluez_fail("Connect", true);
+    fake_bluez_fail("ConnectProfile", true);
     connect_and_wait(path_a, &result);
     g_assert_false(result.connected);
     g_assert_nonnull(strstr(result.error, "Failed (fake)"));
     g_free(result.error);
     fake_bluez_settle();
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 2);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 2);
     g_assert_cmpint(fake_bluez_calls("Disconnect"), ==, 0);
+}
+
+static void test_profile_fallback(void)
+{
+    add_devices();
+    Connected result;
+    fake_bluez_fail_with("ConnectProfile", "org.bluez.Error.AlreadyConnected", 1);
+    connect_and_wait(path_a, &result);
+    g_assert_true(result.connected);
+    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+
+    fake_bluez_fail_with("ConnectProfile", "org.bluez.Error.NotSupported", 1);
+    connect_and_wait(path_a, &result);
+    g_assert_true(result.connected);
+    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 1);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 2);
 }
 
 /* Busy because the AirPods were connecting by themselves: left alone */
 static void test_connect_busy(void)
 {
     add_devices();
-    fake_bluez_fail_with("Connect", BUSY, 1);
+    fake_bluez_fail_with("ConnectProfile", BUSY, 1);
     Connected result = { 0 };
-    bluez_device_connect(path_a, on_connect_done, &result);
-    fake_bluez_wait_calls("Connect", 1);
+    bluez_device_connect(path_a, false, on_connect_done, &result);
+    fake_bluez_wait_calls("ConnectProfile", 1);
     fake_bluez_set(path_a, "Connected", g_variant_new_boolean(TRUE), false);
 
     gint64 end = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
@@ -275,7 +297,7 @@ static void test_connect_busy(void)
         g_main_context_iteration(NULL, FALSE);
     g_assert_true(result.connected);
     g_assert_cmpint(fake_bluez_calls("Disconnect"), ==, 0);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 1);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 1);
 }
 
 /* Stuck: cancelled, then once more; stuck again, given up */
@@ -283,20 +305,20 @@ static void test_connect_stuck(void)
 {
     add_devices();
     Connected result;
-    fake_bluez_fail_with("Connect", BUSY, 1);
+    fake_bluez_fail_with("ConnectProfile", BUSY, 1);
     connect_and_wait(path_a, &result);
     g_assert_true(result.connected);
     g_assert_cmpint(fake_bluez_calls("Disconnect"), ==, 1);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 2);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 2);
 
     add_devices();
-    fake_bluez_fail_with("Connect", BUSY, -1);
+    fake_bluez_fail_with("ConnectProfile", BUSY, -1);
     connect_and_wait(path_a, &result);
     g_assert_false(result.connected);
     g_free(result.error);
     fake_bluez_settle();
     g_assert_cmpint(fake_bluez_calls("Disconnect"), ==, 1);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 2);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 2);
 }
 
 int main(int argc, char **argv)
@@ -312,6 +334,7 @@ int main(int argc, char **argv)
     g_test_add_func("/bluez-monitor/battery-removed", test_battery_removed);
     g_test_add_func("/bluez-monitor/other-pair", test_other_pair);
     g_test_add_func("/bluez-connect/connect", test_connect);
+    g_test_add_func("/bluez-connect/profile-fallback", test_profile_fallback);
     g_test_add_func("/bluez-connect/busy", test_connect_busy);
     g_test_add_func("/bluez-connect/stuck", test_connect_stuck);
     int ret = g_test_run();

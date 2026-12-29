@@ -99,11 +99,14 @@ BluezDeviceInfo *bluez_device_info_copy(const BluezDeviceInfo *info);
 /* Done connecting: connected or not, with BlueZ's error (NULL if connected) */
 typedef void (*BluezConnectCallback)(bool connected, const char *error, void *user_data);
 
-/* Device1.Connect. BlueZ answers "busy" while a connection is under way,
+/* Request the classic A2DP sink, falling back to Device1.Connect only
+ * when unavailable. BlueZ answers "busy" while a connection is under way,
  * and keeps answering it once one got stuck (after the AirPods bounced
  * between hosts): if the device is still not connected a little later,
- * Disconnect cancels the stuck one, then one more try. */
-void bluez_device_connect(const char *device_path, BluezConnectCallback callback,
-                          void *user_data);
+ * Disconnect cancels the stuck one, then one more try. Automatic requests
+ * instead return the error for a fresh proximity check, never disconnect
+ * another request and never fall back to a generic connection. */
+void bluez_device_connect(const char *device_path, bool automatic,
+                          BluezConnectCallback callback, void *user_data);
 
 #endif /* BLUEZ_MONITOR_H */

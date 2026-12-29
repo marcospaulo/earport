@@ -39,6 +39,7 @@ static const char bluez_xml[] =
     "  </interface>"
     "  <interface name='org.bluez.Device1'>"
     "    <method name='Connect'/>"
+    "    <method name='ConnectProfile'><arg type='s' direction='in'/></method>"
     "    <method name='Disconnect'/>"
     "    <property name='Address' type='s' access='read'/>"
     "    <property name='Name' type='s' access='read'/>"
