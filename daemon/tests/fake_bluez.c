@@ -242,6 +242,13 @@ static void method_call(GDBusConnection *connection, const char *sender, const c
     }
 
     g_mutex_lock(&fake.lock);
+    /* Count the optional HFP request separately from stereo. */
+    if (g_str_equal(method_name, "ConnectProfile")) {
+        const char *uuid;
+        g_variant_get(parameters, "(&s)", &uuid);
+        if (g_str_equal(uuid, "0000111e-0000-1000-8000-00805f9b34fb"))
+            method_name = "ConnectHandsFree";
+    }
     record_call(method_name, parameters);
     g_autofree char *failed = NULL;
     Failure *failure = g_hash_table_lookup(fake.failing, method_name);

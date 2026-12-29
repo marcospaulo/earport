@@ -60,6 +60,13 @@ After a remote disconnect or radio timeout the service looks for a fresh
 advertisement for up to 25 seconds. It reconnects only if the buds are
 worn and free. A failed automatic attempt gets at most two retries, each
 requiring a fresh advertisement. A local disconnect cancels recovery.
+
+On builds with libpipewire, sustained desktop playback can trigger the
+same check even if the player has no MPRIS support. The monitor uses
+stream state and properties only. It ignores short sounds, notification
+roles, virtual outputs and streams pinned to another device. Disabling
+Automatic Connection closes the monitor.
+
 The service needs the keys learned on first connection and a working
 Bluetooth radio. It does not require the Quick Settings menu to be open.
 

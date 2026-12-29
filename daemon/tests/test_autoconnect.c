@@ -337,6 +337,36 @@ static void test_link_loss(void)
     }
 }
 
+static bool playing_now(void *data)
+{
+    return *(bool *)data;
+}
+
+static void test_playing_link_loss(void)
+{
+    AutoConnect *ac = autoconnect_ready(true);
+    bool playing = true;
+    autoconnect_set_playing_callback(ac, playing_now, &playing);
+    /* Even while a stream plays, leave busy devices alone. If it has
+     * stopped by the time a fresh advert arrives, don't move idle pods. */
+    const uint8_t states[] = { PROXIMITY_CONN_CALL, PROXIMITY_CONN_MUSIC,
+                               PROXIMITY_CONN_IDLE, PROXIMITY_CONN_IDLE,
+                               PROXIMITY_CONN_IDLE, PROXIMITY_CONN_IDLE };
+    for (unsigned i = 0; i < G_N_ELEMENTS(states); i++) {
+        autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+        autoconnect_link_closed(ac, AIRPODS_PATH, true);
+        autoconnect_set_airpods_connected(ac, false, NULL);
+        playing = i != 2;
+        fake_bluez_run(120);
+        wait_next_scan();
+        send_advert(STATUS_IN_EAR, states[i]);
+        fake_bluez_settle();
+        /* Bound repeated successful but immediately lost links. */
+        g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, i < 3 ? 0 : i == 3 ? 1 : 2);
+    }
+    autoconnect_free(ac);
+}
+
 static void test_leave_alone(void)
 {
     const uint8_t states[] = { PROXIMITY_CONN_CALL, PROXIMITY_CONN_MUSIC,
@@ -639,6 +669,7 @@ int main(int argc, char **argv)
     g_test_add_func("/autoconnect/nearby-battery", test_nearby_battery);
     g_test_add_func("/autoconnect/case", test_case);
     g_test_add_func("/autoconnect/link-loss", test_link_loss);
+    g_test_add_func("/autoconnect/playing-link-loss", test_playing_link_loss);
     g_test_add_func("/autoconnect/leave-alone", test_leave_alone);
     g_test_add_func("/autoconnect/cancel-recovery", test_cancel_recovery);
     g_test_add_func("/autoconnect/login-and-retry", test_login_and_retry);

@@ -29,6 +29,7 @@
 #include "hd_mic.h"
 #include "idle.h"
 #include "media_control.h"
+#include "playback.h"
 #include "relink.h"
 #include "research.h"
 #include "sleep_pause.h"
@@ -42,6 +43,7 @@ typedef struct {
     BluezMonitor *bluez_monitor;
     DbusService *dbus_service;
     MediaControl *media_control;
+    Playback *playback;
     EarPortConfig config;
     Device device;
     Controls controls;
@@ -150,6 +152,27 @@ static void on_case_battery(int level, bool charging, void *user_data)
     device_case_battery(&app.device, level, charging);
 }
 
+/* MPRIS continues to control pause and handoff. A native stream only
+ * requests a fresh proximity check, never a handoff from another player. */
+static void native_playback_started(void *user_data)
+{
+    (void)user_data;
+    if (!app.stopping && !app.state.connected && app.config.auto_connect) {
+        g_message("PipeWire playback started, checking for worn AirPods");
+        autoconnect_on_playback_started(app.autoconnect);
+    }
+}
+
+static void update_playback_monitor(void)
+{
+    if (!app.config.auto_connect) {
+        playback_free(app.playback);
+        app.playback = NULL;
+    } else if (app.playback == NULL) {
+        app.playback = playback_new(native_playback_started, NULL);
+    }
+}
+
 static void on_playback_started(void *user_data)
 {
     (void)user_data;
@@ -254,10 +277,16 @@ static int64_t sleep_idle_ms(void *user_data)
  * computer, AirPods put in come to it */
 #define IN_USE_IDLE_MS 60000
 
-static bool computer_in_use(void *user_data)
+static bool computer_playing(void *user_data)
 {
     (void)user_data;
-    if (app.media_control != NULL && media_control_is_playing(app.media_control))
+    return playback_active(app.playback) ||
+           (app.media_control != NULL && media_control_is_playing(app.media_control));
+}
+
+static bool computer_in_use(void *user_data)
+{
+    if (computer_playing(user_data))
         return true;
     int64_t idle = idle_ms();
     return idle >= 0 && idle < IN_USE_IDLE_MS;
@@ -513,6 +542,7 @@ static void on_set_auto_connect(bool enabled, void *user_data)
     config_save(&app.config);
     dbus_service_set_auto_connect(app.dbus_service, enabled);
     autoconnect_set_enabled(app.autoconnect, enabled);
+    update_playback_monitor();
 }
 
 static void on_set_stem_track_controls(bool enabled, void *user_data)
@@ -816,6 +846,8 @@ static void cleanup(void)
     g_free(app.adapter_path);
     sleep_pause_free(app.sleep_pause);
     app.sleep_pause = NULL;
+    playback_free(app.playback);
+    app.playback = NULL;
     hd_mic_free(app.hd_mic);
     app.hd_mic = NULL;
     if (app.hd_mic_output_id > 0)
@@ -930,6 +962,7 @@ int main(int argc, char *argv[])
     app.autoconnect = autoconnect_new(app.config.auto_connect, on_nearby_battery,
                                      on_case_battery, NULL);
     autoconnect_set_in_use_callback(app.autoconnect, computer_in_use, NULL);
+    autoconnect_set_playing_callback(app.autoconnect, computer_playing, NULL);
     app.battery_provider = battery_provider_new();
     app.apple_identity = apple_identity_new();
     apple_identity_set_enabled(app.apple_identity, app.config.apple_handoff);
@@ -1006,6 +1039,7 @@ int main(int argc, char *argv[])
     /* Check for already connected devices */
     bluez_monitor_check_existing_devices(app.bluez_monitor);
     autoconnect_start(app.autoconnect);
+    update_playback_monitor();
 
     g_message("EarPort Daemon running. Press Ctrl+C to quit.");
 

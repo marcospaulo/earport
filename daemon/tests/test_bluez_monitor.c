@@ -245,9 +245,11 @@ static void test_connect(void)
     add_devices();
     Connected result;
 
+    fake_bluez_fail("ConnectHandsFree", true);
     connect_and_wait(path_a, &result);
     g_assert_true(result.connected);
     g_assert_null(result.error);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectHandsFree", 1), ==, 1);
 
     g_autoptr(GVariant) args = fake_bluez_last_call("ConnectProfile");
     const char *uuid;
@@ -263,6 +265,7 @@ static void test_connect(void)
     g_free(result.error);
     fake_bluez_settle();
     g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 2);
+    g_assert_cmpint(fake_bluez_calls("ConnectHandsFree"), ==, 1);
     g_assert_cmpint(fake_bluez_calls("Disconnect"), ==, 0);
 }
 
@@ -280,6 +283,7 @@ static void test_profile_fallback(void)
     g_assert_true(result.connected);
     g_assert_cmpint(fake_bluez_calls("Connect"), ==, 1);
     g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 2);
+    g_assert_cmpint(fake_bluez_calls("ConnectHandsFree"), ==, 0);
 }
 
 /* Busy because the AirPods were connecting by themselves: left alone */

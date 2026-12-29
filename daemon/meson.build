@@ -35,7 +35,12 @@ endif
 # HD microphone: FFmpeg's AAC decoder (the system's) and a PipeWire source
 avcodec_dep = dependency('libavcodec', required: get_option('hd_mic'))
 avutil_dep = dependency('libavutil', required: get_option('hd_mic'))
-pipewire_dep = dependency('libpipewire-0.3', required: get_option('hd_mic'))
+pipewire_dep = dependency('libpipewire-0.3', required: get_option('hd_mic').enabled())
+playback_deps = []
+if pipewire_dep.found()
+    playback_deps = [pipewire_dep, declare_dependency(compile_args: '-DHAVE_PLAYBACK')]
+endif
+summary('Native playback detection', pipewire_dep.found(), bool_yn: true)
 hd_mic_deps = []
 if avcodec_dep.found() and avutil_dep.found() and pipewire_dep.found()
     hd_mic_deps = [avcodec_dep, avutil_dep, pipewire_dep,
@@ -79,6 +84,7 @@ sources = files(
     'src/relink.c',
     'src/tipi.c',
     'src/media_control.c',
+    'src/playback.c',
     'src/research.c',
     'src/sleep_pause.c',
 )
@@ -86,12 +92,19 @@ sources = files(
 # Build executable
 executable('earport-daemon',
     sources, battery_provider_gen,
-    dependencies: [glib_dep, gio_dep, gio_unix_dep, bluetooth_dep, m_dep, hd_mic_deps],
+    dependencies: [glib_dep, gio_dep, gio_unix_dep, bluetooth_dep, m_dep, hd_mic_deps, playback_deps],
     install: true,
     install_dir: get_option('bindir'),
 )
 
 # Tests
+if pipewire_dep.found()
+    test_playback = executable('test-playback', 'tests/test_playback.c',
+        include_directories: include_directories('src'),
+        dependencies: [glib_dep, gio_unix_dep, playback_deps],
+    )
+    test('playback', test_playback)
+endif
 if hd_mic_deps.length() > 0
     test_hd_mic = executable('test-hd-mic',
         files('tests/test_hd_mic.c', 'src/hd_mic.c', 'src/aap_protocol.c'),
