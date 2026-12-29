@@ -297,6 +297,9 @@ bool config_load_device_profile(const char *device_address, DeviceProfile *profi
     if (g_key_file_has_key(keyfile, group, "ca_off_for_mic", NULL))
         profile->ca_off_for_mic = g_key_file_get_boolean(keyfile, group, "ca_off_for_mic", NULL);
 
+    /* Keep this manual override separate from settings pushed to the pods. */
+    profile->pro3_idle_08 = g_key_file_get_boolean(keyfile, group, "pro3_idle_08", NULL);
+
     /* Check if this profile has been explicitly saved */
     if (g_key_file_has_key(keyfile, group, "has_saved_settings", NULL)) {
         profile->has_saved_settings = g_key_file_get_boolean(keyfile, group, "has_saved_settings", NULL);

@@ -60,6 +60,8 @@ typedef struct {
      * recording: turned back on at the next connection if still set (the
      * AirPods keep it, through a disconnection or a daemon restart) */
     bool ca_off_for_mic;
+    /* Per-pair opt-in for Pro 3 hosts observed to report 0x08 at idle. */
+    bool pro3_idle_08;
 } DeviceProfile;
 
 /**

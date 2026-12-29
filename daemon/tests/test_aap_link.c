@@ -231,6 +231,7 @@ static void test_proximity_keys_requested(Fixture *f, gconstpointer data)
     aap_link_device_connected(f->link, ADDRESS, "AirPods Pro");
     fake_bt_receive(battery, sizeof(battery));
     run_for(60);
+    g_assert_cmpuint(lone_notif_requests(), ==, 1);
     g_assert_cmpuint(count_sent(AAP_PKT_REQUEST_PROXIMITY_KEYS, AAP_PROXIMITY_KEYS_REQ_SIZE), ==, 1);
 }
 

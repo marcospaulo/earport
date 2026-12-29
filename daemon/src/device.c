@@ -85,10 +85,12 @@ static void apply_device_profile(Device *dev, const char *address)
     }
 }
 
-void device_session_started(Device *dev, const char *address, const char *name)
+void device_session_started(Device *dev, const char *address, const char *name,
+                            AirPodsModel advertised_model)
 {
-    /* Model detected later via metadata */
-    airpods_state_set_device(dev->state, name, address, AIRPODS_MODEL_UNKNOWN);
+    /* AAP metadata can be delayed or absent during a fast reconnect.
+     * Its model number still takes precedence once received. */
+    airpods_state_set_device(dev->state, name, address, advertised_model);
 
     /* Load and apply saved device profile */
     apply_device_profile(dev, address);
@@ -102,6 +104,10 @@ void device_session_started(Device *dev, const char *address, const char *name)
     dbus_service_emit_properties_changed(dev->dbus, "DeviceAddress");
     dbus_service_emit_properties_changed(dev->dbus, "DisplayName");
 
+    if (advertised_model != AIRPODS_MODEL_UNKNOWN) {
+        dbus_service_emit_properties_changed(dev->dbus, "DeviceModel");
+        dbus_service_emit_properties_changed(dev->dbus, "IsHeadphones");
+    }
     dbus_service_emit_device_connected(dev->dbus, address, name);
 }
 

@@ -70,6 +70,8 @@ struct AutoConnect {
     char *irk_address;           /* AirPods the IRK belongs to */
     uint8_t irk[AAP_PROXIMITY_KEY_SIZE];
     bool has_irk;
+    bool pro3_idle_08;
+    uint16_t advertised_model;
     uint8_t enc[AAP_PROXIMITY_KEY_SIZE];   /* Decrypts the battery */
     bool has_enc;
     uint16_t model;              /* AirPodsModel, 0 until known */
@@ -305,6 +307,13 @@ static void on_ble_advert(const char *address, const uint8_t *data, size_t len, 
 
     if (!proximity_parse(data, len, &info) || ac->airpods_connected)
         return;
+    /* Only an explicitly configured pair can reinterpret this signal.
+     * Apply it before both the nearby status and the connection decision.
+     * A reported idle host still needs a normal local trigger. */
+    if (ac->pro3_idle_08 && info.model == AIRPODS_MODEL_PRO_3 &&
+        info.connection_state == PROXIMITY_CONN_UNCLASSIFIED)
+        info.connection_state = PROXIMITY_CONN_IDLE;
+    ac->advertised_model = info.model;
     if (info.model != ac->model)
         autoconnect_set_model(ac, info.model);
 
@@ -501,6 +510,12 @@ static void update(AutoConnect *ac)
         case_gone(ac);
 }
 
+static void load_pair_options(AutoConnect *ac)
+{
+    DeviceProfile profile;
+    ac->pro3_idle_08 = config_load_device_profile(ac->irk_address, &profile) && profile.pro3_idle_08;
+}
+
 AutoConnect *autoconnect_new(bool enabled, AutoConnectNearbyCallback nearby_callback,
                              AutoConnectCaseCallback case_callback, void *user_data)
 {
@@ -511,8 +526,10 @@ AutoConnect *autoconnect_new(bool enabled, AutoConnectNearbyCallback nearby_call
     ac->nearby_user_data = user_data;
     ac->adapter_path = g_strdup(DEFAULT_ADAPTER_PATH);
     ac->has_irk = config_load_proximity_irk(&ac->irk_address, ac->irk);
-    if (ac->has_irk)
+    if (ac->has_irk) {
+        load_pair_options(ac);
         ac->has_enc = config_load_proximity_enc(ac->irk_address, ac->enc);
+    }
     return ac;
 }
 
@@ -587,6 +604,7 @@ void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *ir
         return;
 
     cancel_recovery(ac);
+    ac->advertised_model = 0;
     ac->last_recovery_us = ac->prior_recovery_us = 0;
     memcpy(ac->irk, irk, sizeof(ac->irk));
     ac->has_irk = true;
@@ -596,6 +614,7 @@ void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *ir
     ac->case_missed = false;
     g_free(ac->irk_address);
     ac->irk_address = g_strdup(address);
+    load_pair_options(ac);
     config_save_proximity_irk(address, irk);
     ble_scanner_reset_filter(ac->ble_scanner);
     g_message("Stored the keys to recognize the AirPods nearby");
@@ -604,6 +623,18 @@ void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *ir
 const char *autoconnect_get_address(AutoConnect *ac)
 {
     return ac->has_irk ? ac->irk_address : NULL;
+}
+
+uint16_t autoconnect_model_hint(AutoConnect *ac, const char *address)
+{
+    if (!address || !ac->irk_address || g_ascii_strcasecmp(address, ac->irk_address) != 0)
+        return 0;
+    /* Restarting while already connected can precede any adverts.
+     * The optional Pro 3 profile identifies this pair in that case.
+     * Never use the hint to decide connection eligibility. */
+    if (!ac->advertised_model && ac->pro3_idle_08)
+        return AIRPODS_MODEL_PRO_3;
+    return ac->advertised_model;
 }
 
 void autoconnect_set_model(AutoConnect *ac, uint16_t model)

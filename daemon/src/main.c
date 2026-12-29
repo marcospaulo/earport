@@ -426,7 +426,8 @@ static void send_stem_presses(void)
 static void on_link_connected(const char *address, const char *name, void *user_data)
 {
     (void)user_data;
-    device_session_started(&app.device, address, name);
+    device_session_started(&app.device, address, name,
+                           (AirPodsModel)autoconnect_model_hint(app.autoconnect, address));
     /* Once announced: clients tell a reconnection by it */
     tipi_link_opened(app.tipi);
     relink_link_opened(app.relink);
