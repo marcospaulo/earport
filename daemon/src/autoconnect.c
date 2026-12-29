@@ -337,7 +337,7 @@ static void on_ble_advert(const char *address, const uint8_t *data, size_t len, 
                                                   : AUTOCONNECT_TRIGGER_EARS))
             try_connect(ac, login ? "already wearing at login" : "worn and available again",
                         true, allow_idle);
-        else
+        else if (info.connection_state != PROXIMITY_CONN_UNCLASSIFIED || !info.in_ear)
             ac->recover_until_us = 0;
     }
 
@@ -371,7 +371,7 @@ static gboolean playback_window_cb(gpointer user_data)
     ac->playback_window_id = 0;
     ac->playback_pending = false;
     ble_scanner_stop(ac->ble_scanner);
-    g_message(ac->playback_seen_busy ? "Not connecting: the AirPods are in use by another device"
+    g_message(ac->playback_seen_busy ? "Not connecting: the AirPods did not report availability"
                                      : "Not connecting: the AirPods were not seen nearby");
     return G_SOURCE_REMOVE;
 }

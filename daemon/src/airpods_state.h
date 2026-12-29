@@ -117,7 +117,7 @@ typedef struct {
     bool nearby_valid;
     int nearby_left, nearby_right, nearby_case;   /* -1 if unknown */
     bool nearby_left_charging, nearby_right_charging, nearby_case_charging;
-    const char *nearby_host;     /* "none", "idle", "music", "call" */
+    const char *nearby_host;     /* "none", "idle", "music", "call", "unknown" */
     bool nearby_headphones;      /* AirPods Max: one battery */
     bool nearby_in_case;         /* A pod is in the case: the lid is known */
     bool nearby_lid_open;

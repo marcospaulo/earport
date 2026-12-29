@@ -407,8 +407,10 @@ static const char *nearby_host(uint8_t connection_state)
     case PROXIMITY_CONN_RINGING:
     case PROXIMITY_CONN_HANGING_UP:
         return "call";
-    default:
+    case PROXIMITY_CONN_IDLE:
         return "idle";
+    default:
+        return "unknown";
     }
 }
 

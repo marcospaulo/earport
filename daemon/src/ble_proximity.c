@@ -148,7 +148,8 @@ bool proximity_address_matches(const uint8_t *irk, const char *address)
 bool autoconnect_worth_waiting(const ProximityInfo *info)
 {
     /* A call is not paused in a few seconds */
-    return info->in_ear && info->connection_state == PROXIMITY_CONN_MUSIC;
+    return info->in_ear && (info->connection_state == PROXIMITY_CONN_MUSIC ||
+                            info->connection_state == PROXIMITY_CONN_UNCLASSIFIED);
 }
 
 bool autoconnect_allowed(const ProximityInfo *info, AutoConnectTrigger trigger)

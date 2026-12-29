@@ -243,6 +243,12 @@ static void test_nearby(Fixture *f, gconstpointer data)
     g_assert_false(device_nearby_battery(&f->device, address, &battery, &info));
     g_assert_cmpstr(f->state.nearby_name, ==, "Kitchen");
     g_assert_cmpstr(f->state.nearby_host, ==, "call");
+    info.connection_state = 0x08;
+    device_nearby_battery(&f->device, address, &battery, &info);
+    g_assert_cmpstr(f->state.nearby_host, ==, "unknown");
+    info.connection_state = PROXIMITY_CONN_IDLE;
+    device_nearby_battery(&f->device, address, &battery, &info);
+    g_assert_cmpstr(f->state.nearby_host, ==, "idle");
 
     g_assert_false(device_nearby_battery(&f->device, address, NULL, NULL));
     g_assert_false(f->state.nearby_valid);
