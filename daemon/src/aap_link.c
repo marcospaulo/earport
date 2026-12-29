@@ -9,6 +9,7 @@
 
 #include <glib.h>
 #include <errno.h>
+#include <string.h>
 
 /* Delays are in milliseconds and can be overridden at build time, so that
  * tests run the whole state machine in a fraction of a second */
@@ -100,6 +101,7 @@ struct AapLink {
     /* Outgoing packets (GBytes), sent SEND_GAP_MS apart */
     GQueue send_queue;
     gint64 next_send_us;         /* Earliest time for the next packet */
+    gint64 mic_start_after_us;
     guint send_timer_id;
     unsigned send_retries;
 };
@@ -119,15 +121,19 @@ static void pump_send_queue(AapLink *link)
         return;
 
     gint64 now = g_get_monotonic_time();
-    if (now < link->next_send_us) {
-        guint delay_ms = (guint)((link->next_send_us - now + 999) / 1000);
+    gint64 earliest = link->next_send_us;
+    GBytes *packet = g_queue_peek_head(&link->send_queue);
+    gsize len;
+    const uint8_t *data = g_bytes_get_data(packet, &len);
+    if (len == AAP_MIC_START_SIZE && !memcmp(data, AAP_PKT_MIC_START, len))
+        earliest = MAX(earliest, link->mic_start_after_us);
+    if (now < earliest) {
+        guint delay_ms = (guint)((earliest - now + 999) / 1000);
         link->send_timer_id = g_timeout_add(delay_ms, send_timer_cb, link);
         return;
     }
 
-    GBytes *packet = g_queue_pop_head(&link->send_queue);
-    gsize len;
-    const uint8_t *data = g_bytes_get_data(packet, &len);
+    g_queue_pop_head(&link->send_queue);
     ssize_t sent = bt_connection_send(link->bt_conn, data, len);
     int error = errno;
     /* L2CAP is a nonblocking sequenced-packet socket. A temporary refusal
@@ -141,6 +147,12 @@ static void pump_send_queue(AapLink *link)
         if (sent != (ssize_t)len && aap_link_is_connected(link))
             g_message("AirPods control send incomplete after %u retries (error %d)",
                       link->send_retries, sent < 0 ? error : 0);
+        /* A Pro 3 ignored a restart 150 ms after STOP while the old
+         * stream was winding down. Measure from the successful write,
+         * including when a busy socket delayed it. */
+        if (sent == AAP_MIC_STOP_SIZE && len == AAP_MIC_STOP_SIZE &&
+            !memcmp(data, AAP_PKT_MIC_STOP, len))
+            link->mic_start_after_us = g_get_monotonic_time() + 600000;
         link->send_retries = 0;
         g_bytes_unref(packet);
     }
@@ -164,6 +176,7 @@ static void clear_send_queue(AapLink *link)
         link->send_timer_id = 0;
     }
     link->send_retries = 0;
+    link->mic_start_after_us = 0;
     g_queue_clear_full(&link->send_queue, (GDestroyNotify)g_bytes_unref);
 }
 
