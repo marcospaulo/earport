@@ -379,19 +379,38 @@ static void test_login_and_retry(void)
     autoconnect_set_in_use_callback(ac, computer_in_use, NULL);
     in_use_answer = true;
     fake_bluez_fail_with("ConnectProfile", "org.bluez.Error.InProgress", -1);
-    send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
+    send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
     g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
     for (int n = 2; n <= 4; n++) {
         /* A new scan can run before the backoff elapses. */
         fake_bluez_run(180);
         wait_next_scan();
-        send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
+        send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
         fake_bluez_settle();
         g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, MIN(n, 3));
     }
     g_assert_cmpint(fake_bluez_calls("Disconnect"), ==, 0);
     g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
     in_use_answer = false;
+    autoconnect_free(ac);
+}
+
+/* A completed connection ends the cooldown. A local disconnect stays
+ * disconnected until a new playback or put-in event. */
+static void test_quick_playback(void)
+{
+    AutoConnect *ac = autoconnect_ready(true);
+    autoconnect_on_playback_started(ac);
+    send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
+    autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+    autoconnect_link_closed(ac, AIRPODS_PATH, false);
+    autoconnect_set_airpods_connected(ac, false, NULL);
+    send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 1);
+    autoconnect_on_playback_started(ac);
+    send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 2), ==, 2);
     autoconnect_free(ac);
 }
 
@@ -537,7 +556,7 @@ static void test_case(void)
 }
 
 /* Events in any order: never a connection while connected here or with
- * the option off, never two within the cooldown, and no scan left running
+ * the option off, failed attempts respect the cooldown, and no scan left running
  * once connected here. Replay with --seed. */
 static void test_storm(void)
 {
@@ -574,6 +593,8 @@ static void test_storm(void)
         /* A Connect decided at this step has arrived */
         fake_bluez_sync();
 
+        if (connected)
+            last_connect = 0;
         int now_connects = fake_bluez_calls("ConnectProfile");
         if (now_connects > connects) {
             g_assert_cmpint(now_connects, ==, connects + 1);
@@ -588,6 +609,7 @@ static void test_storm(void)
 
         if (i % 50 == 0) {
             connected = true;
+            last_connect = 0;
             autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
             fake_bluez_run(50);
             g_assert_cmpint(fake_bluez_calls("StartDiscovery"), ==, fake_bluez_calls("StopDiscovery"));
@@ -620,6 +642,7 @@ int main(int argc, char **argv)
     g_test_add_func("/autoconnect/leave-alone", test_leave_alone);
     g_test_add_func("/autoconnect/cancel-recovery", test_cancel_recovery);
     g_test_add_func("/autoconnect/login-and-retry", test_login_and_retry);
+    g_test_add_func("/autoconnect/quick-playback", test_quick_playback);
     g_test_add_func("/autoconnect/storm", test_storm);
     int ret = g_test_run();
 

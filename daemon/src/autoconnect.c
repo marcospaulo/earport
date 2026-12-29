@@ -100,6 +100,7 @@ struct AutoConnect {
     unsigned retries;
     gint64 recover_until_us;
     bool first_scan;
+    bool retry_idle;            /* The original request allowed an idle host */
 };
 
 /* Whole seconds let GLib group the wakeups; tests shorten the delays */
@@ -123,6 +124,7 @@ static void cancel_recovery(AutoConnect *ac)
     }
     ac->recover_until_us = 0;
     ac->retries = 0;
+    ac->retry_idle = false;
 }
 
 static gboolean rescan(gpointer user_data)
@@ -168,7 +170,7 @@ void autoconnect_link_closed(AutoConnect *ac, const char *device_path, bool left
     }
 }
 
-static void try_connect(AutoConnect *ac, const char *reason, bool recovery)
+static void try_connect(AutoConnect *ac, const char *reason, bool recovery, bool allow_idle)
 {
     gint64 now = g_get_monotonic_time();
     if (ac->attempt != NULL || ac->retry_timer_id != 0)
@@ -180,6 +182,7 @@ static void try_connect(AutoConnect *ac, const char *reason, bool recovery)
         ac->retries = 0;
     ac->recover_until_us = 0;
     ac->last_attempt_us = now;
+    ac->retry_idle = allow_idle;
     ac->attempt = g_new0(Attempt, 1);
     ac->attempt->owner = ac;
 
@@ -255,7 +258,7 @@ static void evaluate_playback_trigger(AutoConnect *ac, const ProximityInfo *info
 {
     if (autoconnect_allowed(info, AUTOCONNECT_TRIGGER_PLAYBACK)) {
         end_playback_wait(ac);
-        try_connect(ac, "playback started", false);
+        try_connect(ac, "playback started", false, true);
     } else if (autoconnect_worth_waiting(info)) {
         /* Maybe just paused on the other device: keep watching until the
          * end of the window */
@@ -308,9 +311,11 @@ static void on_ble_advert(const char *address, const uint8_t *data, size_t len, 
     bool login = ac->first_scan && in_use(ac);
     ac->first_scan = false;
     if (ac->enabled && (resume || login) && ac->retry_timer_id == 0) {
-        if (autoconnect_allowed(&info, login ? AUTOCONNECT_TRIGGER_PLAYBACK
-                                             : AUTOCONNECT_TRIGGER_EARS))
-            try_connect(ac, login ? "already wearing at login" : "worn and available again", true);
+        bool allow_idle = login || (ac->retry_idle && in_use(ac));
+        if (autoconnect_allowed(&info, allow_idle ? AUTOCONNECT_TRIGGER_PLAYBACK
+                                                  : AUTOCONNECT_TRIGGER_EARS))
+            try_connect(ac, login ? "already wearing at login" : "worn and available again",
+                        true, allow_idle);
         else
             ac->recover_until_us = 0;
     }
@@ -322,7 +327,8 @@ static void on_ble_advert(const char *address, const uint8_t *data, size_t len, 
         bool here = in_use(ac);
         if (autoconnect_allowed(&info, here ? AUTOCONNECT_TRIGGER_PLAYBACK
                                             : AUTOCONNECT_TRIGGER_EARS))
-            try_connect(ac, here ? "AirPods put in, computer in use" : "AirPods put in", false);
+            try_connect(ac, here ? "AirPods put in, computer in use" : "AirPods put in",
+                        false, here);
         else
             g_message(info.connection_state == PROXIMITY_CONN_IDLE
                           ? "Not connecting the AirPods put in: on another device, computer not in use"
@@ -528,6 +534,9 @@ void autoconnect_set_airpods_connected(AutoConnect *ac, bool connected,
     ac->first_scan = false;
     if (connected) {
         cancel_recovery(ac);
+        /* The cooldown throttles failed attempts only. A short successful
+         * session must not swallow the next playback or put-in event. */
+        ac->last_attempt_us = 0;
         ac->playback_pending = false;
         if (ac->playback_window_id != 0)
             end_playback_wait(ac);
