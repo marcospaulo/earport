@@ -84,6 +84,10 @@ struct AutoConnect {
 
     AutoConnectInUseCallback in_use_callback;
     void *in_use_user_data;
+    AutoConnectInUseCallback playing;
+    void *playing_data;
+    bool lost_link;
+    gint64 last_recovery_us, prior_recovery_us;
 
     guint scan_timer_id;         /* Periodic short scans */
     gint64 pods_burst_us;        /* Last periodic scan for the pods */
@@ -125,6 +129,7 @@ static void cancel_recovery(AutoConnect *ac)
     ac->recover_until_us = 0;
     ac->retries = 0;
     ac->retry_idle = false;
+    ac->lost_link = false;
 }
 
 static gboolean rescan(gpointer user_data)
@@ -165,7 +170,13 @@ void autoconnect_link_closed(AutoConnect *ac, const char *device_path, bool left
 
     cancel_recovery(ac);
     if (left) {
-        ac->recover_until_us = g_get_monotonic_time() + RECOVERY_WINDOW_US;
+        gint64 now = g_get_monotonic_time();
+        /* Don't fight a phone that repeatedly takes the pods back, even
+         * if BlueZ briefly reported success on every attempt. */
+        if (ac->prior_recovery_us && now - ac->prior_recovery_us < 60 * G_USEC_PER_SEC)
+            return;
+        ac->lost_link = true;
+        ac->recover_until_us = now + RECOVERY_WINDOW_US;
         ac->retry_timer_id = g_timeout_add(RECOVERY_DELAY_MS, rescan, ac);
     }
 }
@@ -178,8 +189,13 @@ static void try_connect(AutoConnect *ac, const char *reason, bool recovery, bool
     if (!recovery && ac->last_attempt_us > 0 &&
         now - ac->last_attempt_us < AUTOCONNECT_COOLDOWN_MS * 1000)
         return;
-    if (!recovery)
+    if (!recovery) {
+        ac->lost_link = false;
         ac->retries = 0;
+    } else if (ac->lost_link && !ac->retries) {
+        ac->prior_recovery_us = ac->last_recovery_us;
+        ac->last_recovery_us = now;
+    }
     ac->recover_until_us = 0;
     ac->last_attempt_us = now;
     ac->retry_idle = allow_idle;
@@ -305,13 +321,14 @@ static void on_ble_advert(const char *address, const uint8_t *data, size_t len, 
     }
     ac->pods_seen_us = now;
 
-    /* No new in-ear edge after a radio drop. Never reclaim an idle
-     * phone, or act on the last state from before the loss. */
+    /* No new in-ear edge after a radio drop. Check playback again on
+     * each fresh advert, including after a failed recovery attempt. */
     bool resume = ac->recover_until_us > now;
     bool login = ac->first_scan && in_use(ac);
     ac->first_scan = false;
     if (ac->enabled && (resume || login) && ac->retry_timer_id == 0) {
-        bool allow_idle = login || (ac->retry_idle && in_use(ac));
+        bool allow_idle = login || (ac->lost_link ? ac->playing && ac->playing(ac->playing_data)
+                                                  : ac->retry_idle && in_use(ac));
         if (autoconnect_allowed(&info, allow_idle ? AUTOCONNECT_TRIGGER_PLAYBACK
                                                   : AUTOCONNECT_TRIGGER_EARS))
             try_connect(ac, login ? "already wearing at login" : "worn and available again",
@@ -375,6 +392,13 @@ void autoconnect_set_in_use_callback(AutoConnect *ac, AutoConnectInUseCallback c
 {
     ac->in_use_callback = callback;
     ac->in_use_user_data = user_data;
+}
+
+void autoconnect_set_playing_callback(AutoConnect *ac, AutoConnectInUseCallback callback,
+                                      void *user_data)
+{
+    ac->playing = callback;
+    ac->playing_data = user_data;
 }
 
 static gboolean burst_end_cb(gpointer user_data)
@@ -559,6 +583,7 @@ void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *ir
         return;
 
     cancel_recovery(ac);
+    ac->last_recovery_us = ac->prior_recovery_us = 0;
     memcpy(ac->irk, irk, sizeof(ac->irk));
     ac->has_irk = true;
     ac->has_enc = false;   /* Belonged to the previous AirPods, if any */

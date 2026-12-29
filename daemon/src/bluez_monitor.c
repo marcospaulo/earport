@@ -580,6 +580,15 @@ static gboolean on_busy_settled(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
+static void on_hands_free_done(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    (void)user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &error);
+    if (!reply)
+        g_debug("Hands-free control unavailable after stereo connected: %s", error->message);
+}
+
 static void on_connect_done(GObject *source, GAsyncResult *res, gpointer user_data)
 {
     ConnectRequest *request = user_data;
@@ -587,6 +596,16 @@ static void on_connect_done(GObject *source, GAsyncResult *res, gpointer user_da
     GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &error);
     if (reply != NULL) {
         g_variant_unref(reply);
+        /* PipeWire waits for both the stereo and hands-free profiles
+         * before publishing the output. Ask only after A2DP succeeds,
+         * when BlueZ is no longer busy. This opens the control channel,
+         * never a capture stream. Stereo does not depend on its reply. */
+        if (!request->generic)
+            g_dbus_connection_call(request->bus, BLUEZ_SERVICE, request->path,
+                                   BLUEZ_DEVICE_INTERFACE, "ConnectProfile",
+                                   g_variant_new("(s)", "0000111e-0000-1000-8000-00805f9b34fb"),
+                                   NULL, G_DBUS_CALL_FLAGS_NONE, BLUEZ_CALL_TIMEOUT_MS,
+                                   NULL, on_hands_free_done, NULL);
         connect_finish(request, true, NULL);
         return;
     }

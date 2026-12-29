@@ -63,6 +63,11 @@ typedef bool (*AutoConnectInUseCallback)(void *user_data);
 void autoconnect_set_in_use_callback(AutoConnect *ac, AutoConnectInUseCallback callback,
                                      void *user_data);
 
+/* A lost link may leave the pods on an idle host. Only actual ongoing
+ * playback, never recent desktop input alone, may move them back. */
+void autoconnect_set_playing_callback(AutoConnect *ac, AutoConnectInUseCallback callback,
+                                      void *user_data);
+
 /* Model of the connected AirPods (AirPodsModel), also learned from their
  * adverts: the case is only looked for when it advertises */
 void autoconnect_set_model(AutoConnect *ac, uint16_t model);
