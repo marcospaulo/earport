@@ -17,6 +17,11 @@
 #define BLUEZ_BUSY_SETTLE_MS 3000
 #endif
 #define BLUEZ_CONNECT_TIMEOUT_MS 30000
+/* After a failed classic page (~5 s), BlueZ 5.87 can spend tens of
+ * seconds on LE even for an explicit A2DP ConnectProfile request. */
+#ifndef BLUEZ_AUTO_TIMEOUT_MS
+#define BLUEZ_AUTO_TIMEOUT_MS 9000
+#endif
 
 struct BluezMonitor {
     GDBusConnection *connection;
@@ -522,13 +527,14 @@ typedef struct {
     void *user_data;
     bool retried;
     bool generic;
-    bool automatic;
+    GCancellable *automatic;
 } ConnectRequest;
 
 static void connect_finish(ConnectRequest *request, bool connected, const char *error)
 {
     if (request->callback != NULL)
         request->callback(connected, error, request->user_data);
+    g_clear_object(&request->automatic);
     g_object_unref(request->bus);
     g_free(request->path);
     g_free(request);
@@ -538,23 +544,27 @@ static void connect_call(ConnectRequest *request);
 
 static void on_stuck_disconnected(GObject *source, GAsyncResult *res, gpointer user_data)
 {
-    /* Whatever it answers: try again */
+    /* Automatic retries must go through a new proximity check. */
     GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, NULL);
     if (reply != NULL)
         g_variant_unref(reply);
-    connect_call(user_data);
+    ConnectRequest *request = user_data;
+    if (request->automatic)
+        connect_finish(request, false, "stereo connection timed out");
+    else
+        connect_call(request);
 }
 
 static void on_connected_read(GObject *source, GAsyncResult *res, gpointer user_data)
 {
     ConnectRequest *request = user_data;
     GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, NULL);
-    gboolean connected = FALSE;
+    gboolean known = FALSE, connected = FALSE;
     if (reply != NULL) {
         GVariant *value;
         g_variant_get(reply, "(v)", &value);
-        connected = g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN) &&
-                    g_variant_get_boolean(value);
+        known = g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN);
+        connected = known && g_variant_get_boolean(value);
         g_variant_unref(value);
         g_variant_unref(reply);
     }
@@ -563,7 +573,11 @@ static void on_connected_read(GObject *source, GAsyncResult *res, gpointer user_
         return;
     }
 
-    g_message("BlueZ is stuck connecting the AirPods: cancelling, then trying again");
+    if (!known || (request->automatic && g_cancellable_is_cancelled(request->automatic))) {
+        connect_finish(request, false, "connection no longer pending or state unavailable");
+        return;
+    }
+    g_message("Cancelling a stalled AirPods connection while still disconnected");
     request->retried = true;
     g_dbus_connection_call(request->bus, BLUEZ_SERVICE, request->path, BLUEZ_DEVICE_INTERFACE,
                            "Disconnect", NULL, NULL, G_DBUS_CALL_FLAGS_NONE,
@@ -610,6 +624,13 @@ static void on_connect_done(GObject *source, GAsyncResult *res, gpointer user_da
         return;
     }
 
+    if (request->automatic && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) &&
+        !g_cancellable_is_cancelled(request->automatic)) {
+        g_error_free(error);
+        on_busy_settled(request);
+        return;
+    }
+
     g_autofree char *remote = g_dbus_error_get_remote_error(error);
     /* AirPods advertise both LE and classic Bluetooth. A generic Connect
      * can spend tens of seconds on LE without ever opening an audio link.
@@ -645,10 +666,11 @@ static void connect_call(ConnectRequest *request)
                            request->generic ? "Connect" : "ConnectProfile",
                            request->generic ? NULL : g_variant_new("(s)", sink),
                            NULL, G_DBUS_CALL_FLAGS_NONE,
-                           BLUEZ_CONNECT_TIMEOUT_MS, NULL, on_connect_done, request);
+                           request->automatic ? BLUEZ_AUTO_TIMEOUT_MS : BLUEZ_CONNECT_TIMEOUT_MS,
+                           NULL, on_connect_done, request);
 }
 
-void bluez_device_connect(const char *device_path, bool automatic,
+void bluez_device_connect(const char *device_path, GCancellable *automatic,
                           BluezConnectCallback callback, void *user_data)
 {
     GError *error = NULL;
@@ -663,7 +685,7 @@ void bluez_device_connect(const char *device_path, bool automatic,
     ConnectRequest *request = g_new0(ConnectRequest, 1);
     request->bus = bus;
     request->path = g_strdup(device_path);
-    request->automatic = automatic;
+    request->automatic = automatic ? g_object_ref(automatic) : NULL;
     request->callback = callback;
     request->user_data = user_data;
     connect_call(request);

@@ -231,7 +231,7 @@ static void on_connect_done(bool connected, const char *error, void *user_data)
 static void connect_and_wait(const char *path, Connected *result)
 {
     *result = (Connected){ 0 };
-    bluez_device_connect(path, false, on_connect_done, result);
+    bluez_device_connect(path, NULL, on_connect_done, result);
     gint64 end = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
     while (!result->done && g_get_monotonic_time() < end)
         g_main_context_iteration(NULL, FALSE);
@@ -292,7 +292,7 @@ static void test_connect_busy(void)
     add_devices();
     fake_bluez_fail_with("ConnectProfile", BUSY, 1);
     Connected result = { 0 };
-    bluez_device_connect(path_a, false, on_connect_done, &result);
+    bluez_device_connect(path_a, NULL, on_connect_done, &result);
     fake_bluez_wait_calls("ConnectProfile", 1);
     fake_bluez_set(path_a, "Connected", g_variant_new_boolean(TRUE), false);
 
@@ -325,6 +325,31 @@ static void test_connect_stuck(void)
     g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 2);
 }
 
+/* A timed-out profile can still be tying up BlueZ. Never interfere
+ * with a connection that succeeded meanwhile, or a superseded attempt. */
+static void test_auto_timeout(void)
+{
+    for (int i = 0; i < 3; i++) {
+        add_devices();
+        g_autoptr(GCancellable) lifetime = g_cancellable_new();
+        Connected result = { 0 };
+        fake_bluez_fail_with("ConnectProfile", "no-reply", 1);
+        bluez_device_connect(path_a, lifetime, on_connect_done, &result);
+        g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
+        if (i == 1)
+            set_connected(path_a, true);
+        if (i == 2)
+            g_cancellable_cancel(lifetime);
+        fake_bluez_run(220);
+        g_assert_true(result.done);
+        g_assert_cmpint(result.connected, ==, i == 1);
+        g_assert_cmpint(fake_bluez_calls("Disconnect"), ==, i == 0);
+        g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 1);
+        g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+        g_free(result.error);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -341,6 +366,7 @@ int main(int argc, char **argv)
     g_test_add_func("/bluez-connect/profile-fallback", test_profile_fallback);
     g_test_add_func("/bluez-connect/busy", test_connect_busy);
     g_test_add_func("/bluez-connect/stuck", test_connect_stuck);
+    g_test_add_func("/bluez-connect/automatic-timeout", test_auto_timeout);
     int ret = g_test_run();
 
     fake_bluez_stop();

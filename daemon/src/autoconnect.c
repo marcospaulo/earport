@@ -58,6 +58,7 @@
 /* A BlueZ reply may outlive the scan, the watched pair or the daemon. */
 typedef struct {
     AutoConnect *owner;
+    GCancellable *lifetime;
 } Attempt;
 
 struct AutoConnect {
@@ -119,6 +120,7 @@ static gboolean scan_cycle_cb(gpointer user_data);
 static void cancel_recovery(AutoConnect *ac)
 {
     if (ac->attempt != NULL) {
+        g_cancellable_cancel(ac->attempt->lifetime);
         ac->attempt->owner = NULL;
         ac->attempt = NULL;
     }
@@ -145,6 +147,7 @@ static void on_device_connect_done(bool connected, const char *error, void *user
 {
     g_autofree Attempt *attempt = user_data;
     AutoConnect *ac = attempt->owner;
+    g_object_unref(attempt->lifetime);
     if (ac == NULL)
         return;
     ac->attempt = NULL;
@@ -201,10 +204,11 @@ static void try_connect(AutoConnect *ac, const char *reason, bool recovery, bool
     ac->retry_idle = allow_idle;
     ac->attempt = g_new0(Attempt, 1);
     ac->attempt->owner = ac;
+    ac->attempt->lifetime = g_cancellable_new();
 
     g_autofree char *path = bluez_device_path(ac->adapter_path, ac->irk_address);
     g_message("Connecting to the AirPods automatically (%s)", reason);
-    bluez_device_connect(path, true, on_device_connect_done, ac->attempt);
+    bluez_device_connect(path, ac->attempt->lifetime, on_device_connect_done, ac->attempt);
 }
 
 static bool in_use(AutoConnect *ac)
