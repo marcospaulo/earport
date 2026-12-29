@@ -43,6 +43,9 @@ void autoconnect_set_enabled(AutoConnect *ac, bool enabled);
 void autoconnect_set_airpods_connected(AutoConnect *ac, bool connected,
                                        const char *adapter_path);
 
+/* Reason for a matching link closing. A local disconnect stays manual. */
+void autoconnect_link_closed(AutoConnect *ac, const char *device_path, bool left);
+
 /* Keys the connected AirPods gave to recognize their adverts; stored when
  * they changed */
 void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *irk);

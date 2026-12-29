@@ -164,7 +164,7 @@ static void test_scan_ends_early(void)
 
     send_advert(STATUS_IN_CASE, PROXIMITY_CONN_DISCONNECTED);
     g_assert_cmpint(fake_bluez_wait_calls("StopDiscovery", 1), ==, 1);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
     autoconnect_free(ac);
 }
 
@@ -206,21 +206,21 @@ static void test_ears(void)
     send_advert(STATUS_IN_CASE, PROXIMITY_CONN_DISCONNECTED);
     wait_next_scan();
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
-    g_assert_cmpint(fake_bluez_wait_calls("Connect", 1), ==, 1);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
 
     /* Failed (still free): playback starting here does not insist yet */
     /* Scanning from now on, or already */
     autoconnect_on_playback_started(ac);
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
     fake_bluez_run(30);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 1);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 1);
 
     /* After the cooldown it does */
     fake_bluez_run(COOLDOWN);
     /* Scanning from now on, or already */
     autoconnect_on_playback_started(ac);
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
-    g_assert_cmpint(fake_bluez_wait_calls("Connect", 2), ==, 2);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 2), ==, 2);
     autoconnect_free(ac);
 }
 
@@ -235,7 +235,7 @@ static void test_ears_left_alone(void)
     wait_next_scan();
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_MUSIC);
     fake_bluez_run(30);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
     autoconnect_free(ac);
 
     ac = autoconnect_ready(false);
@@ -243,7 +243,7 @@ static void test_ears_left_alone(void)
     wait_next_scan();
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
     fake_bluez_run(30);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
     autoconnect_free(ac);
 }
 
@@ -267,14 +267,14 @@ static void test_ears_in_use(void)
     wait_next_scan();
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
     fake_bluez_run(30);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
 
     in_use_answer = true;
     wait_next_scan();
     send_advert(STATUS_IN_CASE, PROXIMITY_CONN_IDLE);
     wait_next_scan();
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
-    g_assert_cmpint(fake_bluez_wait_calls("Connect", 1), ==, 1);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
 
     /* Never from a device playing or in a call */
     fake_bluez_run(COOLDOWN);
@@ -283,7 +283,7 @@ static void test_ears_in_use(void)
     wait_next_scan();
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_MUSIC);
     fake_bluez_run(30);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 1);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 1);
 
     in_use_answer = false;
     autoconnect_free(ac);
@@ -302,16 +302,115 @@ static void test_back_after_away(void)
     wait_next_scan();
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
     fake_bluez_run(30);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
 
     autoconnect_set_airpods_connected(ac, true, NULL);
     autoconnect_set_airpods_connected(ac, false, NULL);
     fake_bluez_run(2 * SCAN_INTERVAL + SCAN_INTERVAL / 2 + 100);
     wait_next_scan();
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
-    g_assert_cmpint(fake_bluez_wait_calls("Connect", 1), ==, 1);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
 
     in_use_answer = false;
+    autoconnect_free(ac);
+}
+
+/* A fresh advert, not a second ear insertion, recovers a lost link.
+ * Either ordering of BlueZ's reason and Connected=false must work. */
+static void test_link_loss(void)
+{
+    for (int first = 0; first <= 1; first++) {
+        AutoConnect *ac = autoconnect_ready(true);
+        autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+        if (first)
+            autoconnect_link_closed(ac, AIRPODS_PATH, true);
+        autoconnect_set_airpods_connected(ac, false, NULL);
+        if (!first)
+            autoconnect_link_closed(ac, AIRPODS_PATH, true);
+        fake_bluez_run(120);
+        g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
+        wait_next_scan();
+        send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
+        g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
+        g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+        autoconnect_free(ac);
+    }
+}
+
+static void test_leave_alone(void)
+{
+    const uint8_t states[] = { PROXIMITY_CONN_CALL, PROXIMITY_CONN_MUSIC,
+                               PROXIMITY_CONN_IDLE, PROXIMITY_CONN_DISCONNECTED };
+    for (unsigned i = 0; i < G_N_ELEMENTS(states); i++) {
+        AutoConnect *ac = autoconnect_ready(true);
+        autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+        autoconnect_set_airpods_connected(ac, false, NULL);
+        autoconnect_link_closed(ac, AIRPODS_PATH, true);
+        fake_bluez_run(120);
+        wait_next_scan();
+        send_advert(i == 3 ? STATUS_IN_CASE : STATUS_IN_EAR, states[i]);
+        g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
+        autoconnect_free(ac);
+    }
+}
+
+static void test_cancel_recovery(void)
+{
+    for (int manual = 0; manual <= 1; manual++) {
+        AutoConnect *ac = autoconnect_ready(true);
+        autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+        autoconnect_set_airpods_connected(ac, false, NULL);
+        autoconnect_link_closed(ac, AIRPODS_PATH, true);
+        if (manual)
+            autoconnect_link_closed(ac, AIRPODS_PATH, false);
+        else
+            autoconnect_set_enabled(ac, false);
+        autoconnect_link_closed(ac, FAKE_ADAPTER_PATH "/dev_00_00_00_00_00_0B", true);
+        wait_next_scan();
+        send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
+        g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
+        autoconnect_free(ac);
+    }
+}
+
+static void test_login_and_retry(void)
+{
+    AutoConnect *ac = autoconnect_ready(true);
+    autoconnect_set_in_use_callback(ac, computer_in_use, NULL);
+    in_use_answer = true;
+    fake_bluez_fail_with("ConnectProfile", "org.bluez.Error.InProgress", -1);
+    send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
+    for (int n = 2; n <= 4; n++) {
+        /* A new scan can run before the backoff elapses. */
+        fake_bluez_run(180);
+        wait_next_scan();
+        send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
+        fake_bluez_settle();
+        g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, MIN(n, 3));
+    }
+    g_assert_cmpint(fake_bluez_calls("Disconnect"), ==, 0);
+    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+    in_use_answer = false;
+    autoconnect_free(ac);
+}
+
+/* A completed connection ends the cooldown. A local disconnect stays
+ * disconnected until a new playback or put-in event. */
+static void test_quick_playback(void)
+{
+    AutoConnect *ac = autoconnect_ready(true);
+    autoconnect_on_playback_started(ac);
+    send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
+    autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+    autoconnect_link_closed(ac, AIRPODS_PATH, false);
+    autoconnect_set_airpods_connected(ac, false, NULL);
+    send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 1);
+    autoconnect_on_playback_started(ac);
+    send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 2), ==, 2);
     autoconnect_free(ac);
 }
 
@@ -340,7 +439,7 @@ static void test_playback(void)
     autoconnect_on_playback_started(ac);
     g_assert_cmpint(fake_bluez_wait_calls("StartDiscovery", 2), ==, 2);
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
-    g_assert_cmpint(fake_bluez_wait_calls("Connect", 1), ==, 1);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
     g_assert_cmpint(fake_bluez_wait_calls("StopDiscovery", 2), ==, 2);
     autoconnect_free(ac);
 }
@@ -356,13 +455,13 @@ static void test_playback_busy(void)
     fake_bluez_run(PLAYBACK_WINDOW / 2);
     g_assert_cmpint(fake_bluez_calls("StopDiscovery"), ==, 1);
     g_assert_cmpint(fake_bluez_wait_calls("StopDiscovery", 2), ==, 2);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
 
     /* Paused within the window: connected */
     autoconnect_on_playback_started(ac);
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_MUSIC);
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
-    g_assert_cmpint(fake_bluez_wait_calls("Connect", 1), ==, 1);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
     autoconnect_free(ac);
 }
 
@@ -375,7 +474,7 @@ static void test_playback_disabled(void)
     autoconnect_set_enabled(ac, false);
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
     fake_bluez_run(30);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
     autoconnect_free(ac);
 }
 
@@ -389,7 +488,7 @@ static void test_connected_here(void)
     autoconnect_on_playback_started(ac);
     fake_bluez_run(SCAN_INTERVAL + 50);
     g_assert_cmpint(fake_bluez_calls("StartDiscovery"), ==, 1);
-    g_assert_cmpint(fake_bluez_calls("Connect"), ==, 0);
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
     autoconnect_free(ac);
 }
 
@@ -457,7 +556,7 @@ static void test_case(void)
 }
 
 /* Events in any order: never a connection while connected here or with
- * the option off, never two within the cooldown, and no scan left running
+ * the option off, failed attempts respect the cooldown, and no scan left running
  * once connected here. Replay with --seed. */
 static void test_storm(void)
 {
@@ -494,7 +593,9 @@ static void test_storm(void)
         /* A Connect decided at this step has arrived */
         fake_bluez_sync();
 
-        int now_connects = fake_bluez_calls("Connect");
+        if (connected)
+            last_connect = 0;
+        int now_connects = fake_bluez_calls("ConnectProfile");
         if (now_connects > connects) {
             g_assert_cmpint(now_connects, ==, connects + 1);
             g_assert_true(enabled);
@@ -508,6 +609,7 @@ static void test_storm(void)
 
         if (i % 50 == 0) {
             connected = true;
+            last_connect = 0;
             autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
             fake_bluez_run(50);
             g_assert_cmpint(fake_bluez_calls("StartDiscovery"), ==, fake_bluez_calls("StopDiscovery"));
@@ -536,6 +638,11 @@ int main(int argc, char **argv)
     g_test_add_func("/autoconnect/connected-here", test_connected_here);
     g_test_add_func("/autoconnect/nearby-battery", test_nearby_battery);
     g_test_add_func("/autoconnect/case", test_case);
+    g_test_add_func("/autoconnect/link-loss", test_link_loss);
+    g_test_add_func("/autoconnect/leave-alone", test_leave_alone);
+    g_test_add_func("/autoconnect/cancel-recovery", test_cancel_recovery);
+    g_test_add_func("/autoconnect/login-and-retry", test_login_and_retry);
+    g_test_add_func("/autoconnect/quick-playback", test_quick_playback);
     g_test_add_func("/autoconnect/storm", test_storm);
     int ret = g_test_run();
 

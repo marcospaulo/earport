@@ -521,6 +521,8 @@ typedef struct {
     BluezConnectCallback callback;
     void *user_data;
     bool retried;
+    bool generic;
+    bool automatic;
 } ConnectRequest;
 
 static void connect_finish(ConnectRequest *request, bool connected, const char *error)
@@ -590,7 +592,25 @@ static void on_connect_done(GObject *source, GAsyncResult *res, gpointer user_da
     }
 
     g_autofree char *remote = g_dbus_error_get_remote_error(error);
-    if (!request->retried && g_strcmp0(remote, "org.bluez.Error.InProgress") == 0) {
+    /* AirPods advertise both LE and classic Bluetooth. A generic Connect
+     * can spend tens of seconds on LE without ever opening an audio link.
+     * Only fall back on explicit requests to older stacks. */
+    if (!request->automatic && !request->generic &&
+        (g_strcmp0(remote, "org.freedesktop.DBus.Error.UnknownMethod") == 0 ||
+         g_strcmp0(remote, "org.bluez.Error.NotSupported") == 0 ||
+         g_strcmp0(remote, "org.bluez.Error.NotAvailable") == 0)) {
+        request->generic = true;
+        g_error_free(error);
+        connect_call(request);
+        return;
+    }
+    if (g_strcmp0(remote, "org.bluez.Error.AlreadyConnected") == 0) {
+        g_error_free(error);
+        connect_finish(request, true, NULL);
+        return;
+    }
+    if (!request->automatic && !request->retried &&
+        g_strcmp0(remote, "org.bluez.Error.InProgress") == 0) {
         g_error_free(error);
         g_timeout_add(BLUEZ_BUSY_SETTLE_MS, on_busy_settled, request);
         return;
@@ -601,13 +621,16 @@ static void on_connect_done(GObject *source, GAsyncResult *res, gpointer user_da
 
 static void connect_call(ConnectRequest *request)
 {
+    const char *sink = "0000110b-0000-1000-8000-00805f9b34fb";
     g_dbus_connection_call(request->bus, BLUEZ_SERVICE, request->path, BLUEZ_DEVICE_INTERFACE,
-                           "Connect", NULL, NULL, G_DBUS_CALL_FLAGS_NONE,
+                           request->generic ? "Connect" : "ConnectProfile",
+                           request->generic ? NULL : g_variant_new("(s)", sink),
+                           NULL, G_DBUS_CALL_FLAGS_NONE,
                            BLUEZ_CONNECT_TIMEOUT_MS, NULL, on_connect_done, request);
 }
 
-void bluez_device_connect(const char *device_path, BluezConnectCallback callback,
-                          void *user_data)
+void bluez_device_connect(const char *device_path, bool automatic,
+                          BluezConnectCallback callback, void *user_data)
 {
     GError *error = NULL;
     GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
@@ -621,6 +644,7 @@ void bluez_device_connect(const char *device_path, BluezConnectCallback callback
     ConnectRequest *request = g_new0(ConnectRequest, 1);
     request->bus = bus;
     request->path = g_strdup(device_path);
+    request->automatic = automatic;
     request->callback = callback;
     request->user_data = user_data;
     connect_call(request);

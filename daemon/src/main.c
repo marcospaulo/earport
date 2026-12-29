@@ -605,12 +605,12 @@ static void on_airpods_connected(bool connected, const char *error, void *user_d
         relink_connect_done(app.relink, connected);
 }
 
-/* Device1.Connect or Disconnect on the AirPods used last */
+/* Connect the audio profile or disconnect on the AirPods used last */
 static void connect_airpods(void *user_data)
 {
     (void)user_data;
     if (app.device_path != NULL)
-        bluez_device_connect(app.device_path, on_airpods_connected, NULL);
+        bluez_device_connect(app.device_path, false, on_airpods_connected, NULL);
 }
 
 static void on_connect_requested(bool connected, const char *error, void *user_data)
@@ -631,7 +631,7 @@ static bool connect_on_request(void *user_data)
         return false;
     g_message("Connecting the AirPods on request");
     char *path = nearby_device_path(address);
-    bluez_device_connect(path, on_connect_requested, NULL);
+    bluez_device_connect(path, false, on_connect_requested, NULL);
     g_free(path);
     return true;
 }
@@ -687,6 +687,8 @@ static void on_link_closed(bool left, bool timeout, void *user_data)
 {
     (void)user_data;
     tipi_link_closed(app.tipi, left);
+    autoconnect_link_closed(app.autoconnect, app.device_path,
+                            left && !app.tipi_reconnecting && !app.relink_reconnecting);
 
     /* The AirPods sometimes stop answering while their microphone streams,
      * and again at each reconnection while the application still records:

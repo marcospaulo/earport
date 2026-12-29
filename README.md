@@ -48,6 +48,21 @@ The battery while the AirPods are away comes from their Bluetooth LE
 broadcasts: it works once they have connected to this computer at least once.
 Inside a closed case they stay silent: open the lid to refresh their levels.
 
+## Automatic audio recovery in this fork
+
+Enable **Automatic Connection** once. The user service looks for the last
+paired AirPods when you put them in, start media playback, or start the
+service at an active desktop while wearing them. It asks BlueZ for the
+classic stereo profile directly. A weak Bluetooth LE signal no longer
+excludes an otherwise recognized pair.
+
+After a remote disconnect or radio timeout the service looks for a fresh
+advertisement for up to 25 seconds. It reconnects only if the buds are
+worn and free. A failed automatic attempt gets at most two retries, each
+requiring a fresh advertisement. A local disconnect cancels recovery.
+The service needs the keys learned on first connection and a working
+Bluetooth radio. It does not require the Quick Settings menu to be open.
+
 ## Installation
 
 EarPort has two parts, both needed: the GNOME Shell extension, and a small

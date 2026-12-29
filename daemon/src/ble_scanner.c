@@ -12,9 +12,6 @@
 #define ADAPTER_INTERFACE "org.bluez.Adapter1"
 #define DEVICE_INTERFACE "org.bluez.Device1"
 
-/* Far away devices are not ours to connect to */
-#define DISCOVERY_RSSI_THRESHOLD -80
-
 #define MATCH_CACHE_MAX 1024
 
 /* Cached for devices that advertise no Apple data (most of those around):
@@ -281,7 +278,8 @@ void ble_scanner_start(BleScanner *scanner)
     /* Report every advert: a state that did not change must still be seen
      * as fresh when playback starts */
     g_variant_builder_add(&filter, "{sv}", "DuplicateData", g_variant_new_boolean(TRUE));
-    g_variant_builder_add(&filter, "{sv}", "RSSI", g_variant_new_int16(DISCOVERY_RSSI_THRESHOLD));
+    /* Even worn Pro 3 buds can advertise below -95 dBm on a desktop.
+     * Match the paired device in the advert filter regardless of RSSI. */
 
     /* Both calls go through the same connection in order */
     g_dbus_connection_call(scanner->bus, BLUEZ_SERVICE, scanner->adapter_path,

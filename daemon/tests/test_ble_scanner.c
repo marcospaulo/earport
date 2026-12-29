@@ -91,6 +91,7 @@ static void test_discovery(void)
     gboolean duplicates = FALSE;
     g_assert_true(g_variant_lookup(filter_dict, "DuplicateData", "b", &duplicates));
     g_assert_true(duplicates);
+    g_assert_null(g_variant_lookup_value(filter_dict, "RSSI", NULL));
 
     ble_scanner_stop(scanner);
     ble_scanner_stop(scanner);
