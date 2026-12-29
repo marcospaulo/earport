@@ -83,6 +83,7 @@ struct AutoConnect {
     gint64 case_seen_us;         /* Last advert of the case */
     gint64 case_burst_us;        /* Last scan long enough for the case */
     bool case_burst_active;      /* The current scan waits for the case */
+    bool streaming;            /* This pair is playing or recording here */
     bool case_missed;            /* The last one did not see it */
 
     AutoConnectInUseCallback in_use_callback;
@@ -418,9 +419,39 @@ static gboolean playback_window_cb(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
+/* Once connected there is no reason to keep scanning for the buds.
+ * A case refresh can otherwise keep discovery running for 20 seconds.
+ * An interrupted refresh should be eligible again at the next idle tick. */
+static void stop_connected_scan(AutoConnect *ac)
+{
+    if (ac->burst_timer_id) {
+        g_source_remove(ac->burst_timer_id);
+        ac->burst_timer_id = 0;
+    }
+    if (ac->case_burst_active) {
+        if (!case_fresh(ac)) {
+            ac->case_burst_us = 0;
+            ac->case_missed = false;
+        }
+        ac->case_burst_active = false;
+    }
+    ble_scanner_stop(ac->ble_scanner);
+}
+
+void autoconnect_set_streaming(AutoConnect *ac, bool streaming)
+{
+    ac->streaming = ac->airpods_connected && streaming;
+    if (ac->streaming)
+        stop_connected_scan(ac);
+}
+
 void autoconnect_on_playback_started(AutoConnect *ac)
 {
-    if (!ac->enabled || !ac->has_irk || ac->airpods_connected || ac->attempt != NULL)
+    if (ac->airpods_connected) {
+        stop_connected_scan(ac);
+        return;
+    }
+    if (!ac->enabled || !ac->has_irk || ac->attempt != NULL)
         return;
 
     /* The AirPods' state may have changed since the last periodic scan:
@@ -479,6 +510,15 @@ static gboolean scan_cycle_cb(gpointer user_data)
         nearby_gone(ac);
     if (ac->case_seen_us > 0 && now - ac->case_seen_us > CASE_TIMEOUT_MS * 1000)
         case_gone(ac);
+
+    /* Check before starting a scan, including when the daemon starts
+     * mid-stream. A disconnected pair must remain discoverable even if
+     * the application keeps playing or holds the HD input open. */
+    if (ac->airpods_connected &&
+        (ac->streaming || (ac->playing && ac->playing(ac->playing_data)))) {
+        stop_connected_scan(ac);
+        return G_SOURCE_CONTINUE;
+    }
 
     /* Not more than one long scan per refresh period */
     gint64 retry_ms = ac->case_missed ? CASE_ABSENT_RETRY_MS : CASE_REFRESH_MS;
@@ -610,8 +650,11 @@ void autoconnect_set_airpods_connected(AutoConnect *ac, bool connected,
 {
     ac->airpods_connected = connected;
     ac->first_scan = false;
+    if (!connected)
+        ac->streaming = false;
     if (connected) {
         cancel_recovery(ac);
+        stop_connected_scan(ac);
         /* The cooldown throttles failed attempts only. A short successful
          * session must not swallow the next playback or put-in event. */
         ac->last_attempt_us = 0;

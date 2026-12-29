@@ -61,6 +61,10 @@ const char *autoconnect_get_address(AutoConnect *ac);
 /* Display model from the pair's adverts or profile, zero for another device. */
 uint16_t autoconnect_model_hint(AutoConnect *ac, const char *address);
 
+/* Audio reported by the connected pair or an open HD microphone.
+ * This only defers optional discovery, never grants a reconnect. */
+void autoconnect_set_streaming(AutoConnect *ac, bool streaming);
+
 /* A player started on this computer */
 void autoconnect_on_playback_started(AutoConnect *ac);
 

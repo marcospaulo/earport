@@ -56,6 +56,11 @@ service at an active desktop while wearing them. It asks BlueZ for the
 classic stereo profile directly. A weak Bluetooth LE signal no longer
 excludes an otherwise recognized pair.
 
+While the AirPods are connected, EarPort pauses charging-case discovery
+during playback and HD recording to leave the radio available for audio.
+Case battery readings can expire during a long session and refresh after
+audio stops. A lost connection still triggers discovery during playback.
+
 After a remote disconnect or radio timeout the service looks for a fresh
 advertisement for up to 25 seconds. It reconnects only if the buds are
 worn and free. A failed automatic attempt gets at most two retries, each

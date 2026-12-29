@@ -156,8 +156,9 @@ static void on_case_battery(int level, bool charging, void *user_data)
 static void native_playback_started(void *user_data)
 {
     (void)user_data;
-    if (!app.stopping && !app.state.connected && app.config.auto_connect) {
-        g_message("PipeWire playback started, checking for worn AirPods");
+    if (!app.stopping && app.config.auto_connect) {
+        if (!app.state.connected)
+            g_message("PipeWire playback started, checking for worn AirPods");
         autoconnect_on_playback_started(app.autoconnect);
     }
 }
@@ -229,12 +230,19 @@ static void hd_mic_name_changed(void *user_data)
 
 static void send_stem_presses(void);
 
+static void update_audio_activity(void)
+{
+    autoconnect_set_streaming(app.autoconnect, app.mic_capturing ||
+                              g_strcmp0(app.state.audio_source, "computer") == 0);
+}
+
 static void hd_mic_capture_changed(bool capturing, void *user_data)
 {
     (void)user_data;
     if (app.stopping)
         return;   /* The other modules are gone already */
     app.mic_capturing = capturing;
+    update_audio_activity();
     tipi_set_recording(app.tipi, capturing);
     if (!aap_link_is_ready(app.link))
         return;   /* on_link_ready does it, the profile remembers */
@@ -397,6 +405,7 @@ static void on_link_packet(const AapParsedPacket *pkt, void *user_data)
                          pkt->data.ear_detection.primary_in_case ||
                          pkt->data.ear_detection.secondary_in_case);
     else if (pkt->type == AAP_PKT_TYPE_AUDIO_SOURCE) {
+        update_audio_activity();
         handoff_source_changed(app.handoff, app.state.audio_source,
                                pkt->data.audio_source.type == AAP_AUDIO_SOURCE_CALL);
         tipi_source_changed(app.tipi, app.state.audio_source);
