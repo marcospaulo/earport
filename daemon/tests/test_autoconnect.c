@@ -617,6 +617,42 @@ static void test_nearby_battery(void)
     autoconnect_free(ac);
 }
 
+/* A connected Pro 3 should interrupt case discovery for audio, resume
+ * when idle, and still look for the buds after an actual link loss. */
+static void test_case_during_audio(void)
+{
+    AutoConnect *ac = autoconnect_ready(true);
+    bool playing = false;
+    autoconnect_set_playing_callback(ac, playing_now, &playing);
+    autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+    g_assert_cmpint(fake_bluez_wait_calls("StopDiscovery", 1), ==, 1);
+    autoconnect_set_model(ac, AIRPODS_MODEL_PRO_3);
+    autoconnect_set_enc(ac, AIRPODS, enc_key);
+    g_assert_cmpint(fake_bluez_wait_calls("StartDiscovery", 2), ==, 2);
+
+    autoconnect_set_streaming(ac, true);
+    g_assert_cmpint(fake_bluez_wait_calls("StopDiscovery", 2), ==, 2);
+    fake_bluez_run(CASE_REFRESH + SCAN_INTERVAL);
+    g_assert_cmpint(fake_bluez_calls("StartDiscovery"), ==, 2);
+    autoconnect_set_streaming(ac, false);
+    g_assert_cmpint(fake_bluez_wait_calls("StartDiscovery", 3), ==, 3);
+
+    playing = true;
+    autoconnect_on_playback_started(ac);
+    g_assert_cmpint(fake_bluez_wait_calls("StopDiscovery", 3), ==, 3);
+    fake_bluez_run(CASE_REFRESH + SCAN_INTERVAL);
+    g_assert_cmpint(fake_bluez_calls("StartDiscovery"), ==, 3);
+
+    autoconnect_set_streaming(ac, true);
+    autoconnect_link_closed(ac, AIRPODS_PATH, true);
+    autoconnect_set_airpods_connected(ac, false, NULL);
+    g_assert_cmpint(fake_bluez_wait_calls("StartDiscovery", 4), ==, 4);
+    fake_bluez_run(100);
+    send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
+    autoconnect_free(ac);
+}
+
 /* The case's battery from its own adverts, also while the AirPods are
  * connected here; another case is ignored, and silence means gone */
 static void test_case(void)
@@ -735,6 +771,7 @@ int main(int argc, char **argv)
     g_test_add_func("/autoconnect/connected-here", test_connected_here);
     g_test_add_func("/autoconnect/nearby-battery", test_nearby_battery);
     g_test_add_func("/autoconnect/case", test_case);
+    g_test_add_func("/autoconnect/case-during-audio", test_case_during_audio);
     g_test_add_func("/autoconnect/link-loss", test_link_loss);
     g_test_add_func("/autoconnect/playing-link-loss", test_playing_link_loss);
     g_test_add_func("/autoconnect/leave-alone", test_leave_alone);
