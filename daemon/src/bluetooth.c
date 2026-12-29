@@ -266,12 +266,15 @@ ssize_t bt_connection_send(BluetoothConnection *conn, const uint8_t *data, size_
 
     aap_debug_print_packet("TX", data, len);
 
-    ssize_t sent = send(conn->socket_fd, data, len, 0);
+    ssize_t sent = send(conn->socket_fd, data, len, MSG_NOSIGNAL);
     if (sent < 0) {
-        g_warning("Send failed: %s", strerror(errno));
-        if (errno == ECONNRESET || errno == EPIPE || errno == ENOTCONN) {
+        int error = errno;
+        if (error != EAGAIN && error != EINTR && error != ENOBUFS)
+            g_warning("Send failed: %s", strerror(error));
+        if (error == ECONNRESET || error == EPIPE || error == ENOTCONN ||
+            error == ETIMEDOUT || error == ECONNABORTED)
             bt_connection_disconnect(conn);
-        }
+        errno = error; /* The queue needs the original send error. */
     }
 
     return sent;
@@ -305,7 +308,13 @@ static gboolean bt_source_dispatch(GSource *source,
     BluetoothConnection *conn = bt_source->conn;
 
     if (bt_source->poll_fd.revents & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)) {
-        g_warning("Socket error or hangup");
+        int error = 0;
+        socklen_t size = sizeof(error);
+        if (getsockopt(conn->socket_fd, SOL_SOCKET, SO_ERROR, &error, &size) < 0)
+            error = errno;
+        g_warning("AirPods control socket closed (events 0x%x, error %d: %s)",
+                  (unsigned)bt_source->poll_fd.revents, error,
+                  error ? strerror(error) : "hangup without a socket error");
         bt_connection_disconnect(conn);
         return G_SOURCE_REMOVE;
     }

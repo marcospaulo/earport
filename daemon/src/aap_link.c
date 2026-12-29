@@ -8,6 +8,7 @@
 #include "research.h"
 
 #include <glib.h>
+#include <errno.h>
 
 /* Delays are in milliseconds and can be overridden at build time, so that
  * tests run the whole state machine in a fraction of a second */
@@ -100,6 +101,7 @@ struct AapLink {
     GQueue send_queue;
     gint64 next_send_us;         /* Earliest time for the next packet */
     guint send_timer_id;
+    unsigned send_retries;
 };
 
 static void connect_link(AapLink *link);
@@ -126,8 +128,22 @@ static void pump_send_queue(AapLink *link)
     GBytes *packet = g_queue_pop_head(&link->send_queue);
     gsize len;
     const uint8_t *data = g_bytes_get_data(packet, &len);
-    bt_connection_send(link->bt_conn, data, len);
-    g_bytes_unref(packet);
+    ssize_t sent = bt_connection_send(link->bt_conn, data, len);
+    int error = errno;
+    /* L2CAP is a nonblocking sequenced-packet socket. A temporary refusal
+     * did not send the command. Preserve ordering, including STOP/START.
+     * Never carry pending commands across a channel replacement. */
+    if (sent < 0 && (error == EAGAIN || error == EINTR || error == ENOBUFS) &&
+        aap_link_is_connected(link) && link->send_retries < 3) {
+        link->send_retries++;
+        g_queue_push_head(&link->send_queue, packet);
+    } else {
+        if (sent != (ssize_t)len && aap_link_is_connected(link))
+            g_message("AirPods control send incomplete after %u retries (error %d)",
+                      link->send_retries, sent < 0 ? error : 0);
+        link->send_retries = 0;
+        g_bytes_unref(packet);
+    }
 
     link->next_send_us = now + SEND_GAP_MS * 1000;
     pump_send_queue(link);
@@ -147,6 +163,7 @@ static void clear_send_queue(AapLink *link)
         g_source_remove(link->send_timer_id);
         link->send_timer_id = 0;
     }
+    link->send_retries = 0;
     g_queue_clear_full(&link->send_queue, (GDestroyNotify)g_bytes_unref);
 }
 
@@ -434,7 +451,10 @@ static void on_bt_state_changed(BluetoothState state, const char *error, void *u
         break;
 
     case BT_STATE_DISCONNECTED:
-        g_message("Bluetooth disconnected");
+        g_message("Bluetooth disconnected (last control traffic %" G_GINT64_FORMAT
+                  " ms ago, battery %d, metadata %d, local reopen %d)",
+                  link->last_rx_us ? (g_get_monotonic_time() - link->last_rx_us) / 1000 : -1,
+                  link->battery_received, link->metadata_received, link->silent_reconnect);
         clear_send_queue(link);
         stop_watchdog(link);
 

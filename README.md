@@ -233,7 +233,11 @@ the worn pair once per recording, at most once every two minutes. This can
 briefly interrupt playback. The AirPods must report this computer as the
 only connected host. Reconnection requires a fresh report that the buds
 are worn and available. During a Bluetooth drop, an open HD input stays
-available for up to a minute. The checks use frame timing and store no audio.
+available for up to a minute. EarPort waits for enough frames to fill a
+playable buffer. Five seconds of exact digital zero can prompt one stream
+refresh per recording. Volume alone never triggers a Bluetooth reconnect.
+EarPort retries when PipeWire starts late or restarts. Diagnostic messages
+include timing, frame counts and socket errors. No audio is saved.
 
 It needs EarPort built with FFmpeg's AAC decoder and PipeWire: the Fedora (43
 and later), Debian and Ubuntu packages have it, and so does a build from
