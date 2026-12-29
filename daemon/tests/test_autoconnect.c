@@ -509,12 +509,14 @@ static void test_pro3_idle(void)
     g_autofree char *path = g_build_filename(dir, "devices.conf", NULL);
     g_assert_true(g_file_set_contents(path, "[00_00_00_00_00_0A]\npro3_idle_08=true\n", -1, NULL));
     AutoConnect *ac = autoconnect_ready(true);
+    g_assert_cmpint(autoconnect_model_hint(ac, AIRPODS), ==, AIRPODS_MODEL_PRO_3);
+    g_assert_cmpint(autoconnect_model_hint(ac, "00:00:00:00:00:0B"), ==, 0);
     uint8_t data[27] = { 0x07, 0x19, 0x01, 0x27, 0x20, 0x0b, 0, 0, 0, 0, 0x08 };
 
     autoconnect_on_playback_started(ac);
     send_advert(STATUS_IN_EAR, 0x08); /* Pro 2 */
-    g_assert_cmpint(autoconnect_advertised_model(ac, AIRPODS), ==, AIRPODS_MODEL_PRO_2_USBC);
-    g_assert_cmpint(autoconnect_advertised_model(ac, "00:00:00:00:00:0B"), ==, 0);
+    g_assert_cmpint(autoconnect_model_hint(ac, AIRPODS), ==, AIRPODS_MODEL_PRO_2_USBC);
+    g_assert_cmpint(autoconnect_model_hint(ac, "00:00:00:00:00:0B"), ==, 0);
     g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
     fake_bluez_set(rpa_path, "ManufacturerData", manufacturer_data(data, sizeof(data)), true);
     g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);

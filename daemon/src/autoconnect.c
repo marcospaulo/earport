@@ -625,10 +625,15 @@ const char *autoconnect_get_address(AutoConnect *ac)
     return ac->has_irk ? ac->irk_address : NULL;
 }
 
-uint16_t autoconnect_advertised_model(AutoConnect *ac, const char *address)
+uint16_t autoconnect_model_hint(AutoConnect *ac, const char *address)
 {
     if (!address || !ac->irk_address || g_ascii_strcasecmp(address, ac->irk_address) != 0)
         return 0;
+    /* Restarting while already connected can precede any adverts.
+     * The optional Pro 3 profile identifies this pair in that case.
+     * Never use the hint to decide connection eligibility. */
+    if (!ac->advertised_model && ac->pro3_idle_08)
+        return AIRPODS_MODEL_PRO_3;
     return ac->advertised_model;
 }
 
