@@ -67,6 +67,14 @@ stream state and properties only. It ignores short sounds, notification
 roles, virtual outputs and streams pinned to another device. Disabling
 Automatic Connection closes the monitor.
 
+Some AirPods Pro 3 report activity code `0x08` even while worn and idle.
+Its meaning on other hosts is unknown. If you have verified this behavior,
+add `pro3_idle_08=true` under the pair's address group (for example,
+`[00_11_22_33_44_55]`) in `~/.config/earport/devices.conf` and restart
+the user service. This treats that code as idle only for those Pro 3.
+It could interrupt another device if it uses the same code for activity.
+The default is to wait for an unambiguous state.
+
 The service needs the keys learned on first connection and a working
 Bluetooth radio. It does not require the Quick Settings menu to be open.
 

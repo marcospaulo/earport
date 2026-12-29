@@ -500,6 +500,33 @@ static void test_playback_busy(void)
     autoconnect_free(ac);
 }
 
+/* A user has verified that their Pro 3 reports 08 while idle.
+ * The same byte remains unclassified on another model. */
+static void test_pro3_idle(void)
+{
+    g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "earport", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
+    g_autofree char *path = g_build_filename(dir, "devices.conf", NULL);
+    g_assert_true(g_file_set_contents(path, "[00_00_00_00_00_0A]\npro3_idle_08=true\n", -1, NULL));
+    AutoConnect *ac = autoconnect_ready(true);
+    uint8_t data[27] = { 0x07, 0x19, 0x01, 0x27, 0x20, 0x0b, 0, 0, 0, 0, 0x08 };
+
+    autoconnect_on_playback_started(ac);
+    send_advert(STATUS_IN_EAR, 0x08); /* Pro 2 */
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
+    fake_bluez_set(rpa_path, "ManufacturerData", manufacturer_data(data, sizeof(data)), true);
+    g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
+    autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+    autoconnect_link_closed(ac, AIRPODS_PATH, false);
+    autoconnect_set_airpods_connected(ac, false, NULL);
+    autoconnect_on_playback_started(ac);
+    data[10] = PROXIMITY_CONN_CALL;
+    fake_bluez_set(rpa_path, "ManufacturerData", manufacturer_data(data, sizeof(data)), true);
+    fake_bluez_settle();
+    g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 1);
+    autoconnect_free(ac);
+}
+
 /* The option turned off while waiting: nothing happens */
 static void test_playback_disabled(void)
 {
@@ -669,6 +696,7 @@ int main(int argc, char **argv)
     g_test_add_func("/autoconnect/back-after-away", test_back_after_away);
     g_test_add_func("/autoconnect/playback", test_playback);
     g_test_add_func("/autoconnect/playback-busy", test_playback_busy);
+    g_test_add_func("/autoconnect/pro3-idle", test_pro3_idle);
     g_test_add_func("/autoconnect/playback-disabled", test_playback_disabled);
     g_test_add_func("/autoconnect/connected-here", test_connected_here);
     g_test_add_func("/autoconnect/nearby-battery", test_nearby_battery);

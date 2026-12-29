@@ -70,6 +70,7 @@ struct AutoConnect {
     char *irk_address;           /* AirPods the IRK belongs to */
     uint8_t irk[AAP_PROXIMITY_KEY_SIZE];
     bool has_irk;
+    bool pro3_idle_08;
     uint8_t enc[AAP_PROXIMITY_KEY_SIZE];   /* Decrypts the battery */
     bool has_enc;
     uint16_t model;              /* AirPodsModel, 0 until known */
@@ -305,6 +306,12 @@ static void on_ble_advert(const char *address, const uint8_t *data, size_t len, 
 
     if (!proximity_parse(data, len, &info) || ac->airpods_connected)
         return;
+    /* Only an explicitly configured pair can reinterpret this signal.
+     * Apply it before both the nearby status and the connection decision.
+     * A reported idle host still needs a normal local trigger. */
+    if (ac->pro3_idle_08 && info.model == AIRPODS_MODEL_PRO_3 &&
+        info.connection_state == PROXIMITY_CONN_UNCLASSIFIED)
+        info.connection_state = PROXIMITY_CONN_IDLE;
     if (info.model != ac->model)
         autoconnect_set_model(ac, info.model);
 
@@ -501,6 +508,12 @@ static void update(AutoConnect *ac)
         case_gone(ac);
 }
 
+static void load_pair_options(AutoConnect *ac)
+{
+    DeviceProfile profile;
+    ac->pro3_idle_08 = config_load_device_profile(ac->irk_address, &profile) && profile.pro3_idle_08;
+}
+
 AutoConnect *autoconnect_new(bool enabled, AutoConnectNearbyCallback nearby_callback,
                              AutoConnectCaseCallback case_callback, void *user_data)
 {
@@ -511,8 +524,10 @@ AutoConnect *autoconnect_new(bool enabled, AutoConnectNearbyCallback nearby_call
     ac->nearby_user_data = user_data;
     ac->adapter_path = g_strdup(DEFAULT_ADAPTER_PATH);
     ac->has_irk = config_load_proximity_irk(&ac->irk_address, ac->irk);
-    if (ac->has_irk)
+    if (ac->has_irk) {
+        load_pair_options(ac);
         ac->has_enc = config_load_proximity_enc(ac->irk_address, ac->enc);
+    }
     return ac;
 }
 
@@ -596,6 +611,7 @@ void autoconnect_set_irk(AutoConnect *ac, const char *address, const uint8_t *ir
     ac->case_missed = false;
     g_free(ac->irk_address);
     ac->irk_address = g_strdup(address);
+    load_pair_options(ac);
     config_save_proximity_irk(address, irk);
     ble_scanner_reset_filter(ac->ble_scanner);
     g_message("Stored the keys to recognize the AirPods nearby");
