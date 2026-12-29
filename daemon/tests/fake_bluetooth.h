@@ -15,6 +15,7 @@
 
 typedef struct {
     BluetoothConnection *conn;   /* Last connection created */
+    unsigned busy_sends;
     int connect_count;           /* L2CAP connection attempts */
     int refuse_connects;         /* Refuse this many next attempts */
     GPtrArray *sent;             /* GBytes, in sending order */

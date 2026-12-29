@@ -498,6 +498,42 @@ static void test_watchdog_no_fight(Fixture *f, gconstpointer data)
     g_assert_cmpint(f->disconnected, ==, 0);
 }
 
+static void test_mic_restart_spacing(Fixture *f, gconstpointer data)
+{
+    (void)data;
+    aap_link_device_connected(f->link, ADDRESS, "AirPods Pro");
+    fake_bt_receive(battery, sizeof(battery));
+    RUN_UNTIL(NOTIF_REQUESTS() == 2);
+    fake_bt.busy_sends = 1;
+    gint64 start = g_get_monotonic_time();
+    aap_link_send(f->link, AAP_PKT_MIC_STOP, AAP_MIC_STOP_SIZE);
+    aap_link_send(f->link, AAP_PKT_REQUEST_NOTIFICATIONS, AAP_REQUEST_NOTIF_SIZE);
+    aap_link_send(f->link, AAP_PKT_MIC_START, AAP_MIC_START_SIZE);
+    WAIT_FOR(count_sent(AAP_PKT_MIC_START, AAP_MIC_START_SIZE) == 1);
+    g_assert_cmpuint(count_sent(AAP_PKT_MIC_STOP, AAP_MIC_STOP_SIZE), ==, 1);
+    g_assert_cmpuint(count_sent(AAP_PKT_MIC_START, AAP_MIC_START_SIZE), ==, 1);
+    g_assert_cmpint(g_get_monotonic_time() - start, >=, 600000);
+}
+
+static void test_busy_send(Fixture *f, gconstpointer data)
+{
+    (void)data;
+    fake_bt.busy_sends = 2;
+    aap_link_device_connected(f->link, ADDRESS, "AirPods Pro");
+    fake_bt_receive(battery, sizeof(battery));
+    RUN_UNTIL(fake_bt.sent->len >= 3);
+    assert_sent(0, AAP_PKT_HANDSHAKE, AAP_HANDSHAKE_SIZE);
+    assert_sent(1, AAP_PKT_SET_FEATURES, AAP_SET_FEATURES_SIZE);
+    assert_sent(2, AAP_PKT_REQUEST_NOTIFICATIONS, AAP_REQUEST_NOTIF_SIZE);
+    RUN_UNTIL(count_sent(AAP_PKT_REQUEST_PROXIMITY_KEYS, AAP_PROXIMITY_KEYS_REQ_SIZE) == 1);
+    RUN_UNTIL(NOTIF_REQUESTS() == 2);
+    fake_bt.busy_sends = 4;
+    aap_link_send(f->link, AAP_PKT_MIC_STOP, AAP_MIC_STOP_SIZE);
+    aap_link_send(f->link, AAP_PKT_MIC_START, AAP_MIC_START_SIZE);
+    RUN_UNTIL(count_sent(AAP_PKT_MIC_START, AAP_MIC_START_SIZE) == 1);
+    g_assert_cmpuint(count_sent(AAP_PKT_MIC_STOP, AAP_MIC_STOP_SIZE), ==, 0);
+}
+
 static void test_mic_reopen(Fixture *f, gconstpointer data)
 {
     (void)data;
@@ -525,6 +561,8 @@ int main(int argc, char *argv[])
 #define ADD(path, func) \
     g_test_add(path, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
+    ADD("/link/mic-restart-spacing", test_mic_restart_spacing);
+    ADD("/link/busy-send", test_busy_send);
     ADD("/link/mic-reopen", test_mic_reopen);
     ADD("/link/handshake", test_handshake);
     ADD("/link/battery-stops-retries", test_battery_stops_retries);

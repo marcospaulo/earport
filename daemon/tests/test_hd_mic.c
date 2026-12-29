@@ -123,6 +123,9 @@ static void test_stalled(void)
     hd_mic_set_ready(mic);
     g_assert_cmpuint(events.starts, ==, 3);
     quiet_audio(mic);
+    /* One packet has just 30 ms, below the 40 ms playback threshold. */
+    g_assert_cmpuint(mic->retries, ==, 2);
+    quiet_audio(mic);
     g_assert_cmpuint(mic->retries, ==, 0);
     check_stream(mic, mic->retry_at - 1);
     g_assert_cmpuint(events.starts, ==, 3);
@@ -219,6 +222,44 @@ static void test_missing_handshake(void)
     hd_mic_free(mic);
 }
 
+static void test_digital_zero(void)
+{
+    Events events = {0};
+    HdMic *mic = recording(&events);
+    const float zeros[480] = {0};
+    const float quiet[] = { 1e-12f };
+    gint64 now = g_get_monotonic_time();
+    ring_push(mic, zeros, G_N_ELEMENTS(zeros));
+    g_assert_cmpint(mic->zero_since, >, 0);
+    ring_push(mic, quiet, 1);
+    g_assert_cmpint(mic->zero_since, ==, 0);
+    for (int i = 0; i < 3; i++) {
+        ring_push(mic, zeros, G_N_ELEMENTS(zeros));
+        now += 6 * G_USEC_PER_SEC;
+        mic->retry_at = now + 2 * G_USEC_PER_SEC;
+        check_stream(mic, now);
+    }
+    g_assert_cmpuint(events.starts, ==, 2);
+    g_assert_cmpuint(events.renewals, ==, 0);
+    g_assert_cmpuint(events.resets, ==, 0);
+    hd_mic_free(mic);
+}
+
+static void test_server_retry(void)
+{
+    Events events = {0};
+    HdMic *mic = recording(&events);
+    on_core_error(mic, PW_ID_CORE, 0, -EPIPE, "test disconnect");
+    guint retry = mic->retry_id;
+    g_assert_cmpuint(retry, >, 0);
+    on_stream_state(mic, PW_STREAM_STATE_PAUSED, PW_STREAM_STATE_ERROR, "test failure");
+    g_assert_cmpuint(mic->retry_id, ==, retry);
+    hd_mic_set_enabled(mic, false);
+    g_assert_cmpuint(mic->retry_id, ==, 0);
+    g_assert_cmpuint(mic->watchdog_id, ==, 0);
+    hd_mic_free(mic);
+}
+
 int main(int argc, char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
@@ -229,5 +270,7 @@ int main(int argc, char *argv[])
     g_test_add_func("/hd-mic/inhibited", test_inhibited);
     g_test_add_func("/hd-mic/metadata-timing", test_metadata_timing);
     g_test_add_func("/hd-mic/missing-handshake", test_missing_handshake);
+    g_test_add_func("/hd-mic/digital-zero", test_digital_zero);
+    g_test_add_func("/hd-mic/server-retry", test_server_retry);
     return g_test_run();
 }

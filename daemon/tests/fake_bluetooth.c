@@ -10,6 +10,7 @@
  */
 
 #include "fake_bluetooth.h"
+#include <errno.h>
 
 struct BluetoothConnection {
     BluetoothState state;
@@ -103,6 +104,11 @@ ssize_t bt_connection_send(BluetoothConnection *conn, const uint8_t *data, size_
 {
     if (conn->state != BT_STATE_CONNECTED)
         return -1;
+    if (fake_bt.busy_sends) {
+        fake_bt.busy_sends--;
+        errno = EAGAIN;
+        return -1;
+    }
     g_ptr_array_add(fake_bt.sent, g_bytes_new(data, len));
     return (ssize_t)len;
 }
