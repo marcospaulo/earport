@@ -62,7 +62,9 @@ Case battery readings can expire during a long session and refresh after
 audio stops. A lost connection still triggers discovery during playback.
 
 After a remote disconnect or radio timeout the service looks for a fresh
-advertisement for up to 25 seconds. It reconnects only if the buds are
+advertisement for up to 25 seconds. A radio timeout during active playback
+or HD microphone use extends this initial window to two minutes.
+It reconnects only if the buds are
 worn and free. A failed automatic attempt gets at most two retries, each
 requiring a fresh advertisement. A local disconnect cancels recovery.
 
@@ -231,14 +233,17 @@ in your app. Conversation Awareness is paused while it records.
 
 While an application uses the HD input, EarPort watches for decoded frames.
 Quiet audio counts as a working microphone. If frames stop for two seconds,
-EarPort requests a fresh stream. After another three seconds it renews the
-control channel, keeping the microphone available to the application. If
+EarPort requests a fresh stream. After another three seconds, recent
+control traffic or active desktop playback keeps recovery on the current
+link. EarPort retries the microphone start with delays of 4, 8 and then
+16 seconds between attempts. It rechecks the link each time. Without
+either signal, it can renew the control channel while retaining the input. If
 audio is still missing after a settling period, Auto Connect can reconnect
 the worn pair once per recording, at most once every two minutes. This can
 briefly interrupt playback. The AirPods must report this computer as the
 only connected host. Reconnection requires a fresh report that the buds
 are worn and available. During a Bluetooth drop, an open HD input stays
-available for up to a minute. EarPort waits for enough frames to fill a
+available for up to two minutes. EarPort waits for enough frames to fill a
 playable buffer. Five seconds of exact digital zero can prompt one stream
 refresh per recording. Volume alone never triggers a Bluetooth reconnect.
 EarPort retries when PipeWire starts late or restarts. Diagnostic messages

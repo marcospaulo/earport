@@ -49,7 +49,12 @@ bool autoconnect_prepare_mic_reset(AutoConnect *ac, const char *device_path);
 void autoconnect_cancel_mic_reset(AutoConnect *ac);
 
 /* Reason for a matching link closing. A local disconnect stays manual. */
-void autoconnect_link_closed(AutoConnect *ac, const char *device_path, bool left);
+typedef enum {
+    AUTOCONNECT_LOCAL,
+    AUTOCONNECT_REMOTE,
+    AUTOCONNECT_TIMEOUT,
+} AutoConnectLoss;
+void autoconnect_link_closed(AutoConnect *ac, const char *device_path, AutoConnectLoss reason);
 
 /* Keys the connected AirPods gave to recognize their adverts; stored when
  * they changed */

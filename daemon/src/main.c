@@ -729,12 +729,13 @@ static void relink_reconnecting(bool reconnecting, void *user_data)
 static void on_link_closed(bool left, bool timeout, void *user_data)
 {
     (void)user_data;
-    (void)timeout;
     tipi_link_closed(app.tipi, left);
     /* Don't remove the source on timeout. An open application needs the
      * same node through both the Bluetooth and AAP reconnections. */
+    bool recover = left && !app.tipi_reconnecting && !app.relink_reconnecting;
     autoconnect_link_closed(app.autoconnect, app.device_path,
-                            left && !app.tipi_reconnecting && !app.relink_reconnecting);
+                            !recover ? AUTOCONNECT_LOCAL :
+                            timeout ? AUTOCONNECT_TIMEOUT : AUTOCONNECT_REMOTE);
 }
 
 static bool mic_can_retry(void *user_data)
@@ -755,6 +756,14 @@ static void mic_disconnect_done(GObject *source, GAsyncResult *res, void *data)
         autoconnect_cancel_mic_reset(app.autoconnect);
         g_message("HD microphone: device reset failed: %s", error->message);
     }
+}
+
+static bool mic_preserve_link(void *user_data)
+{
+    (void)user_data;
+    /* Do not use computer_playing(): capture itself would always qualify. */
+    return aap_link_responsive(app.link) || playback_active(app.playback) ||
+           (app.media_control && media_control_is_playing(app.media_control));
 }
 
 static void mic_recover(bool full, void *user_data)
@@ -1055,6 +1064,7 @@ int main(int argc, char *argv[])
         .send = link_send,
         .capture_changed = hd_mic_capture_changed,
         .can_retry = mic_can_retry,
+        .preserve_link = mic_preserve_link,
         .recover = mic_recover,
     };
     app.hd_mic = hd_mic_new(&hd_mic_callbacks, NULL);

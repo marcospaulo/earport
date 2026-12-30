@@ -615,6 +615,12 @@ bool aap_link_reopen(AapLink *link)
     return true;
 }
 
+bool aap_link_responsive(AapLink *link)
+{
+    return aap_link_is_ready(link) && link->last_rx_us > 0 &&
+           g_get_monotonic_time() - link->last_rx_us < 5 * G_USEC_PER_SEC;
+}
+
 bool aap_link_is_ready(AapLink *link)
 {
     return aap_link_is_connected(link) && link->battery_received;
