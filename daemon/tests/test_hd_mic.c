@@ -41,7 +41,7 @@ static void test_decoder(void)
 
 typedef struct {
     unsigned starts, stops, notifications, renewals, resets;
-    bool blocked;
+    bool blocked, preserve;
 } Events;
 
 static void sent(const uint8_t *packet, size_t size, void *data)
@@ -60,6 +60,11 @@ static void sent(const uint8_t *packet, size_t size, void *data)
 static bool allowed(void *data)
 {
     return !((Events *)data)->blocked;
+}
+
+static bool preserve(void *data)
+{
+    return ((Events *)data)->preserve;
 }
 
 static void recover(bool full, void *data)
@@ -81,7 +86,8 @@ static HdMic *recording(Events *events)
 {
     HdMic *mic = g_new0(HdMic, 1);
     mic->callbacks = (HdMicCallbacks){ .send = sent, .capture_changed = changed,
-                                      .recover = recover, .can_retry = allowed };
+                                      .recover = recover, .can_retry = allowed,
+                                      .preserve_link = preserve };
     mic->user_data = events;
     mic->enabled = mic->connected = mic->ready = true;
     mic->links = g_hash_table_new(NULL, NULL);
@@ -132,6 +138,39 @@ static void test_stalled(void)
     /* A second failure during the same recording starts at the first step. */
     check_stream(mic, mic->retry_at);
     g_assert_cmpuint(events.starts, ==, 4);
+    g_assert_cmpuint(events.resets, ==, 0);
+    hd_mic_free(mic);
+}
+
+static void test_partial_during_playback(void)
+{
+    Events events = { .preserve = true };
+    HdMic *mic = recording(&events);
+    quiet_audio(mic);
+    check_stream(mic, mic->retry_at);
+    quiet_audio(mic);
+    size_t buffered = mic->ring_fill;
+    const int delays[] = { 4, 8, 16, 16 };
+    for (unsigned i = 0; i < G_N_ELEMENTS(delays); i++) {
+        gint64 deadline = mic->retry_at;
+        check_stream(mic, deadline - 1);
+        g_assert_cmpuint(events.starts, ==, 2 + i);
+        check_stream(mic, deadline);
+        g_assert_cmpint(mic->retry_at - deadline, ==, delays[i] * G_USEC_PER_SEC);
+        g_assert_cmpuint(events.starts, ==, 3 + i);
+        g_assert_cmpuint(events.stops, ==, 1);
+        g_assert_cmpuint(mic->ring_fill, ==, buffered);
+        g_assert_cmpuint(events.renewals + events.resets, ==, 0);
+    }
+    quiet_audio(mic);
+    g_assert_cmpuint(mic->retries + mic->stream_retries, ==, 0);
+    check_stream(mic, mic->retry_at);
+    check_stream(mic, mic->retry_at);
+    events.preserve = false;
+    check_stream(mic, mic->retry_at);
+    g_assert_cmpuint(events.renewals, ==, 1);
+    events.preserve = true;
+    check_stream(mic, mic->retry_at);
     g_assert_cmpuint(events.resets, ==, 0);
     hd_mic_free(mic);
 }
@@ -266,6 +305,7 @@ int main(int argc, char *argv[])
     g_test_add_func("/hd-mic/gain", test_gain);
     g_test_add_func("/hd-mic/decoder", test_decoder);
     g_test_add_func("/hd-mic/stalled", test_stalled);
+    g_test_add_func("/hd-mic/partial-during-playback", test_partial_during_playback);
     g_test_add_func("/hd-mic/retry-limits", test_retry_limits);
     g_test_add_func("/hd-mic/inhibited", test_inhibited);
     g_test_add_func("/hd-mic/metadata-timing", test_metadata_timing);

@@ -74,8 +74,8 @@ static const uint8_t ELD_ASC[] = { 0xF8, 0xE6, 0x30, 0x00 };
  * They drop this computer as the pods switch and come back within seconds;
  * without the source, the application moves to another microphone for good. */
 #ifndef HD_MIC_KEEP_MS
-/* A real radio timeout took 21 s to reconnect, then 20 s to settle. */
-#define HD_MIC_KEEP_MS 60000
+/* A measured outage took 91 seconds before BlueZ connected again. */
+#define HD_MIC_KEEP_MS 120000
 #endif
 
 struct HdMic {
@@ -115,6 +115,7 @@ struct HdMic {
     bool metadata;
     gint64 partial_start_us;    /* Waiting for full setup after an AAP repair */
     unsigned retries;
+    unsigned stream_retries;   /* Back off without replacing a live link */
     bool reset_requested;   /* At most one Bluetooth reset per open recording */
     bool muted;             /* The source's mute, whoever set it */
 
@@ -170,6 +171,7 @@ static void clear_audio(HdMic *mic)
     mic->zero_since = 0;
     mic->packets = mic->decoded = 0;
     mic->gain = MAX_GAIN;
+    mic->stream_retries = 0;
     avcodec_flush_buffers(mic->codec);
 }
 
@@ -225,6 +227,18 @@ static void check_stream(HdMic *mic, gint64 now)
         mic->retries = 1;
         mic->retry_at = now + 3 * G_USEC_PER_SEC;
         restart_stream(mic);
+    } else if (mic->callbacks.preserve_link &&
+               mic->callbacks.preserve_link(mic->user_data)) {
+        /* A reply can arrive just before this deadline on a congested link.
+         * Do not close the channel or disconnect playback to fix capture.
+         * Request only START, leaving any arriving frames in the buffer.
+         * Re-evaluate on every retry, even if the link later goes quiet. */
+        if (!mic->stream_retries)
+            g_message("HD microphone: preserving active link, retrying only microphone start");
+        mic->retry_at = now + (4 << mic->stream_retries) * G_USEC_PER_SEC;
+        if (mic->stream_retries < 2)
+            mic->stream_retries++;
+        mic->callbacks.send(AAP_PKT_MIC_START, AAP_MIC_START_SIZE, mic->user_data);
     } else if (mic->retries == 1) {
         g_message("HD microphone: still no frames, renewing the control channel");
         mic->retries = 2;
@@ -360,6 +374,7 @@ void hd_mic_audio(HdMic *mic, const AapMicAudio *audio)
         if (mic->retries)
             g_message("HD microphone: decoded audio resumed");
         mic->retries = 0;
+        mic->stream_retries = 0;
         mic->partial_start_us = 0;
         mic->retry_at = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
     }

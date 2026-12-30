@@ -39,7 +39,11 @@
 #ifndef RECOVERY_DELAY_MS
 #define RECOVERY_DELAY_MS 1500
 #endif
-#define RECOVERY_WINDOW_US (25 * G_USEC_PER_SEC)
+#ifndef RECOVERY_WINDOW_MS
+#define RECOVERY_WINDOW_MS 25000
+#endif
+#define RECOVERY_WINDOW_US (RECOVERY_WINDOW_MS * (gint64)1000)
+#define TIMEOUT_WINDOW_US (120 * G_USEC_PER_SEC)
 #define MAX_RETRIES 2
 #define DEFAULT_ADAPTER_PATH "/org/bluez/hci0"
 /* Not seen for this long: away, or the keys changed */
@@ -193,7 +197,7 @@ void autoconnect_cancel_mic_reset(AutoConnect *ac)
 
 /* BlueZ can emit Disconnected before or after Connected=false. Keep the
  * reason for the followed pair, and only act after BOTH signals. */
-void autoconnect_link_closed(AutoConnect *ac, const char *device_path, bool left)
+void autoconnect_link_closed(AutoConnect *ac, const char *device_path, AutoConnectLoss reason)
 {
     if (!ac->enabled || !ac->has_irk)
         return;
@@ -204,13 +208,17 @@ void autoconnect_link_closed(AutoConnect *ac, const char *device_path, bool left
     gint64 now = g_get_monotonic_time();
     bool mic_reset = ac->mic_reset_until_us > now;
     cancel_recovery(ac);
-    if (left || mic_reset) {
+    if (reason != AUTOCONNECT_LOCAL || mic_reset) {
         /* Don't fight a phone that repeatedly takes the pods back, even
          * if BlueZ briefly reported success on every attempt. */
         if (!can_recover(ac, now))
             return;
         ac->lost_link = true;
-        ac->recover_until_us = now + RECOVERY_WINDOW_US;
+        /* During a call the first fresh advert may take longer than 25 s.
+         * Never extend a remote takeover or an intentional disconnect. */
+        bool active_timeout = reason == AUTOCONNECT_TIMEOUT &&
+                              ac->playing && ac->playing(ac->playing_data);
+        ac->recover_until_us = now + (active_timeout ? TIMEOUT_WINDOW_US : RECOVERY_WINDOW_US);
         ac->retry_timer_id = g_timeout_add(RECOVERY_DELAY_MS, rescan, ac);
     }
 }

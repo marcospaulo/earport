@@ -323,10 +323,10 @@ static void test_link_loss(void)
         AutoConnect *ac = autoconnect_ready(true);
         autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
         if (first)
-            autoconnect_link_closed(ac, AIRPODS_PATH, true);
+            autoconnect_link_closed(ac, AIRPODS_PATH, AUTOCONNECT_REMOTE);
         autoconnect_set_airpods_connected(ac, false, NULL);
         if (!first)
-            autoconnect_link_closed(ac, AIRPODS_PATH, true);
+            autoconnect_link_closed(ac, AIRPODS_PATH, AUTOCONNECT_REMOTE);
         fake_bluez_run(120);
         g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
         wait_next_scan();
@@ -342,6 +342,25 @@ static bool playing_now(void *data)
     return *(bool *)data;
 }
 
+static void test_late_timeout_advert(void)
+{
+    for (int i = 0; i < 3; i++) {
+        AutoConnect *ac = autoconnect_ready(true);
+        bool playing = i != 2;
+        autoconnect_set_playing_callback(ac, playing_now, &playing);
+        autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
+        autoconnect_link_closed(ac, AIRPODS_PATH,
+                                i == 1 ? AUTOCONNECT_REMOTE : AUTOCONNECT_TIMEOUT);
+        autoconnect_set_airpods_connected(ac, false, NULL);
+        fake_bluez_run(1300); /* beyond the shortened normal recovery window */
+        wait_next_scan();
+        send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
+        fake_bluez_settle();
+        g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, i == 0 ? 1 : 0);
+        autoconnect_free(ac);
+    }
+}
+
 static void test_playing_link_loss(void)
 {
     AutoConnect *ac = autoconnect_ready(true);
@@ -354,7 +373,7 @@ static void test_playing_link_loss(void)
                                PROXIMITY_CONN_IDLE, PROXIMITY_CONN_IDLE };
     for (unsigned i = 0; i < G_N_ELEMENTS(states); i++) {
         autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
-        autoconnect_link_closed(ac, AIRPODS_PATH, true);
+        autoconnect_link_closed(ac, AIRPODS_PATH, AUTOCONNECT_REMOTE);
         autoconnect_set_airpods_connected(ac, false, NULL);
         playing = i != 2;
         fake_bluez_run(120);
@@ -375,7 +394,7 @@ static void test_leave_alone(void)
         AutoConnect *ac = autoconnect_ready(true);
         autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
         autoconnect_set_airpods_connected(ac, false, NULL);
-        autoconnect_link_closed(ac, AIRPODS_PATH, true);
+        autoconnect_link_closed(ac, AIRPODS_PATH, AUTOCONNECT_REMOTE);
         fake_bluez_run(120);
         wait_next_scan();
         send_advert(i == 3 ? STATUS_IN_CASE : STATUS_IN_EAR, states[i]);
@@ -395,7 +414,7 @@ static void test_mic_reset(void)
         g_assert_true(autoconnect_prepare_mic_reset(ac, AIRPODS_PATH));
         if (mode == 1)
             autoconnect_cancel_mic_reset(ac);
-        autoconnect_link_closed(ac, AIRPODS_PATH, false);
+        autoconnect_link_closed(ac, AIRPODS_PATH, AUTOCONNECT_LOCAL);
         autoconnect_set_airpods_connected(ac, false, NULL);
         fake_bluez_run(120);
         wait_next_scan();
@@ -420,12 +439,12 @@ static void test_cancel_recovery(void)
         AutoConnect *ac = autoconnect_ready(true);
         autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
         autoconnect_set_airpods_connected(ac, false, NULL);
-        autoconnect_link_closed(ac, AIRPODS_PATH, true);
+        autoconnect_link_closed(ac, AIRPODS_PATH, AUTOCONNECT_REMOTE);
         if (manual)
-            autoconnect_link_closed(ac, AIRPODS_PATH, false);
+            autoconnect_link_closed(ac, AIRPODS_PATH, AUTOCONNECT_LOCAL);
         else
             autoconnect_set_enabled(ac, false);
-        autoconnect_link_closed(ac, FAKE_ADAPTER_PATH "/dev_00_00_00_00_00_0B", true);
+        autoconnect_link_closed(ac, FAKE_ADAPTER_PATH "/dev_00_00_00_00_00_0B", AUTOCONNECT_REMOTE);
         wait_next_scan();
         send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
         g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 0);
@@ -464,7 +483,7 @@ static void test_quick_playback(void)
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_IDLE);
     g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
     autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
-    autoconnect_link_closed(ac, AIRPODS_PATH, false);
+    autoconnect_link_closed(ac, AIRPODS_PATH, AUTOCONNECT_LOCAL);
     autoconnect_set_airpods_connected(ac, false, NULL);
     send_advert(STATUS_IN_EAR, PROXIMITY_CONN_DISCONNECTED);
     g_assert_cmpint(fake_bluez_calls("ConnectProfile"), ==, 1);
@@ -551,7 +570,7 @@ static void test_pro3_idle(void)
     fake_bluez_set(rpa_path, "ManufacturerData", manufacturer_data(data, sizeof(data)), true);
     g_assert_cmpint(fake_bluez_wait_calls("ConnectProfile", 1), ==, 1);
     autoconnect_set_airpods_connected(ac, true, FAKE_ADAPTER_PATH);
-    autoconnect_link_closed(ac, AIRPODS_PATH, false);
+    autoconnect_link_closed(ac, AIRPODS_PATH, AUTOCONNECT_LOCAL);
     autoconnect_set_airpods_connected(ac, false, NULL);
     autoconnect_on_playback_started(ac);
     data[10] = PROXIMITY_CONN_CALL;
@@ -644,7 +663,7 @@ static void test_case_during_audio(void)
     g_assert_cmpint(fake_bluez_calls("StartDiscovery"), ==, 3);
 
     autoconnect_set_streaming(ac, true);
-    autoconnect_link_closed(ac, AIRPODS_PATH, true);
+    autoconnect_link_closed(ac, AIRPODS_PATH, AUTOCONNECT_REMOTE);
     autoconnect_set_airpods_connected(ac, false, NULL);
     g_assert_cmpint(fake_bluez_wait_calls("StartDiscovery", 4), ==, 4);
     fake_bluez_run(100);
@@ -773,6 +792,7 @@ int main(int argc, char **argv)
     g_test_add_func("/autoconnect/case", test_case);
     g_test_add_func("/autoconnect/case-during-audio", test_case_during_audio);
     g_test_add_func("/autoconnect/link-loss", test_link_loss);
+    g_test_add_func("/autoconnect/late-timeout-advert", test_late_timeout_advert);
     g_test_add_func("/autoconnect/playing-link-loss", test_playing_link_loss);
     g_test_add_func("/autoconnect/leave-alone", test_leave_alone);
     g_test_add_func("/autoconnect/mic-reset", test_mic_reset);

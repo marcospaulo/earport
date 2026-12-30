@@ -48,6 +48,9 @@ bool aap_link_is_connected(AapLink *link);
 /* Connected, and past the ready callback */
 bool aap_link_is_ready(AapLink *link);
 
+/* True only while this session is ready and has received traffic recently. */
+bool aap_link_responsive(AapLink *link);
+
 /* Renew only the control channel. Keep the BlueZ device and audio profiles. */
 bool aap_link_reopen(AapLink *link);
 

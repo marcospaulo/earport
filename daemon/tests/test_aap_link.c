@@ -539,8 +539,11 @@ static void test_mic_reopen(Fixture *f, gconstpointer data)
     (void)data;
     g_assert_false(aap_link_reopen(f->link));
     aap_link_device_connected(f->link, ADDRESS, "AirPods Pro");
+    g_assert_false(aap_link_responsive(f->link));
     fake_bt_receive(battery, sizeof(battery));
+    g_assert_true(aap_link_responsive(f->link));
     g_assert_true(aap_link_reopen(f->link));
+    g_assert_false(aap_link_responsive(f->link));
     g_assert_false(aap_link_reopen(f->link));
     g_assert_false(aap_link_is_ready(f->link));
     RUN_UNTIL(fake_bt.connect_count == 2);

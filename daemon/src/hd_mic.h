@@ -31,6 +31,8 @@ typedef struct {
     void (*capture_changed)(bool capturing, void *user_data);
     /* Suppress retries during a handoff or a call on another host. */
     bool (*can_retry)(void *user_data);
+    /* Keep a responsive control link or an ongoing playback session intact. */
+    bool (*preserve_link)(void *user_data);
     /* Restore the control channel first, the Bluetooth device as a last resort. */
     void (*recover)(bool full, void *user_data);
 } HdMicCallbacks;
